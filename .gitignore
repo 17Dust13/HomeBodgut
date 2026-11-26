@@ -1,0 +1,5 @@
+.venv/
+databases/
+HomeBudget.lnk
+build/
+dist/

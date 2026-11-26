@@ -1,0 +1,45 @@
+name: Publish Windows release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Create virtual environment and verify release tag
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          $version = (& .\.venv\Scripts\python.exe -c "from budget import __version__; print(__version__)").Trim()
+          $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($version -ne $tagVersion) {
+            throw "Release tag v$tagVersion does not match app version $version."
+          }
+
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\build.ps1
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/installer/HomeBudget-Setup.exe
+          generate_release_notes: true
+          fail_on_unmatched_files: true
