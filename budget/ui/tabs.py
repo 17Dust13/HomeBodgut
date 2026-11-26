@@ -13,6 +13,7 @@ from ..reports import ReportService
 from ..repositories import RepositoryError
 from ..services import BudgetService, month_bounds, shift_month
 from ..validators import ValidationError, format_date, format_money, parse_date, validate_name
+from .calculator import CalculatorModel
 from .dialogs import (AccountBalanceDialog, AccountDialog, BudgetDialog, CategoryDialog,
                       TransactionDialog, ask)
 from .widgets import (COLORS, FONT_FAMILY, MONTHS_SHORT, ChartFrame, MonthSelector, StatCard,
@@ -77,6 +78,62 @@ class BaseTab(ttk.Frame):
         tree.bind("<ButtonPress-1>", begin_drag, add="+")
         tree.bind("<B1-Motion>", drag_select, add="+")
         tree.bind("<ButtonRelease-1>", end_drag, add="+")
+
+
+# ================================================================ КАЛЬКУЛЯТОР
+class CalculatorTab(BaseTab):
+    def __init__(self, master, app) -> None:
+        super().__init__(master, app)
+        self.calculator = CalculatorModel()
+        self.display = tk.StringVar(value=self.calculator.display)
+
+        panel = ttk.Frame(self, padding=12)
+        panel.pack(anchor="n", fill="x", expand=True)
+        panel.columnconfigure(0, weight=1)
+        ttk.Entry(
+            panel, textvariable=self.display, state="readonly", justify="right",
+            style="CalculatorDisplay.TEntry",
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+        keypad = ttk.Frame(panel)
+        keypad.grid(row=1, column=0, sticky="n")
+        for column in range(4):
+            keypad.columnconfigure(column, weight=1, uniform="calculator")
+        for row in range(5):
+            keypad.rowconfigure(row, weight=1, uniform="calculator")
+
+        actions = {
+            "C": self.calculator.clear,
+            "⌫": self.calculator.backspace,
+            "±": self.calculator.toggle_sign,
+            "%": self.calculator.percent,
+            "÷": lambda: self.calculator.set_operator("/"),
+            "×": lambda: self.calculator.set_operator("*"),
+            "−": lambda: self.calculator.set_operator("-"),
+            "+": lambda: self.calculator.set_operator("+"),
+            "=": self.calculator.equals,
+            ".": self.calculator.input_decimal,
+        }
+        buttons = (
+            ("C", 0, 0), ("⌫", 0, 1), ("%", 0, 2), ("÷", 0, 3),
+            ("7", 1, 0), ("8", 1, 1), ("9", 1, 2), ("×", 1, 3),
+            ("4", 2, 0), ("5", 2, 1), ("6", 2, 2), ("−", 2, 3),
+            ("1", 3, 0), ("2", 3, 1), ("3", 3, 2), ("+", 3, 3),
+            ("±", 4, 0), ("0", 4, 1), (".", 4, 2), ("=", 4, 3),
+        )
+        for label, row, column in buttons:
+            command = actions.get(label)
+            if command is None:
+                command = lambda digit=label: self.calculator.input_digit(digit)
+            ttk.Button(
+                keypad, text=label, command=lambda action=command: self._run(action),
+                style="Accent.TButton" if label == "=" else "TButton",
+                width=5,
+            ).grid(row=row, column=column, sticky="nsew", padx=3, pady=3, ipadx=6, ipady=7)
+
+    def _run(self, action: Callable[[], None]) -> None:
+        action()
+        self.display.set(self.calculator.display)
 
 
 # ===================================================================== ОГЛЯД

@@ -34,21 +34,21 @@ THEMES = {
         "income": "#2E7D32", "expense": "#C62828", "warning": "#B26A00",
         "muted": "#5F6B7A", "border": "#D8DEE6", "text": "#1B1F24",
         "input": "#FFFFFF", "warning_bg": "#FFF4D6", "exceeded_bg": "#FDE2E1",
-        "button_active": "#1757B8",
+        "button_active": "#1757B8", "glow": "#8DB8FF", "glow_active": "#4D91FF",
     },
     "dark": {
         "bg": "#181A20", "panel": "#242831", "primary": "#5B8DEF",
         "income": "#66BB6A", "expense": "#EF6A6A", "warning": "#FFB74D",
         "muted": "#AAB2BF", "border": "#3A3F4A", "text": "#F2F4F7",
         "input": "#20242C", "warning_bg": "#4A4024", "exceeded_bg": "#4A2929",
-        "button_active": "#4776C7",
+        "button_active": "#4776C7", "glow": "#62DDF5", "glow_active": "#A0F0FF",
     },
     "pink": {
         "bg": "#FFF2F7", "panel": "#FFF9FC", "primary": "#D95FA2",
         "income": "#2E7D32", "expense": "#C62828", "warning": "#B26A00",
         "muted": "#805A70", "border": "#ECC7DA", "text": "#3D2934",
         "input": "#FFFFFF", "warning_bg": "#FFF0C9", "exceeded_bg": "#FDE2EC",
-        "button_active": "#BA3F82",
+        "button_active": "#BA3F82", "glow": "#F58BC2", "glow_active": "#FF5AAE",
     },
 }
 
@@ -171,6 +171,7 @@ def setup_styles(root: tk.Tk, theme: str = "light", appearance: dict | None = No
     style.map("Treeview", background=[("selected", COLORS["primary"])],
               foreground=[("selected", "white")])
     style.configure("TEntry", fieldbackground=COLORS["input"], foreground=COLORS["text"])
+    style.configure("CalculatorDisplay.TEntry", font=(FONT_FAMILY, FONT_SIZE + 8, "bold"))
     style.configure("TCombobox", fieldbackground=COLORS["input"], foreground=COLORS["text"])
     style.map("TCombobox", fieldbackground=[("readonly", COLORS["input"])])
     style.configure("TCheckbutton", background=COLORS["bg"], foreground=COLORS["text"])
@@ -196,6 +197,12 @@ def setup_styles(root: tk.Tk, theme: str = "light", appearance: dict | None = No
     style.configure("Expense.TButton", foreground=semantic_button_fg, background=expense_bg)
     style.map("Expense.TButton", background=[
         ("active", custom_button_bg or "#9E1F1F")])
+    for button_style in ("TButton", "Accent.TButton", "Income.TButton", "Expense.TButton"):
+        style.configure(button_style, bordercolor=COLORS["glow"],
+                        lightcolor=COLORS["glow"], darkcolor=COLORS["glow"],
+                        borderwidth=1, relief="solid")
+        style.map(button_style, bordercolor=[
+            ("active", COLORS["glow_active"]), ("pressed", COLORS["glow_active"])])
 
     def apply_native(widget) -> None:
         if isinstance(widget, tk.Listbox):

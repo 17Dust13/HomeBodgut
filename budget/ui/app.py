@@ -23,8 +23,8 @@ from ..updates import (
 )
 from ..validators import format_money
 from .dialogs import TransactionDialog, ask
-from .tabs import (BudgetsTab, DashboardTab, DirectoriesTab, NotesTab, ReportsTab,
-                   TransactionsTab)
+from .tabs import (BudgetsTab, CalculatorTab, DashboardTab, DirectoriesTab, NotesTab,
+                   ReportsTab, TransactionsTab)
 from .widgets import (
     COLORS, DEFAULT_HEADER_SUBTITLE, DEFAULT_HEADER_TITLE, FONT_FAMILY, THEME_NAMES,
     THEMES, load_appearance, save_appearance, setup_styles,
@@ -86,6 +86,7 @@ class MainWindow(tk.Tk):
         self.tabs = {
             "Огляд": DashboardTab(self.notebook, self),
             "Операції": TransactionsTab(self.notebook, self),
+            "Калькулятор": CalculatorTab(self.notebook, self),
             "Бюджети": BudgetsTab(self.notebook, self),
             "Звіти": ReportsTab(self.notebook, self),
             "Довідники": DirectoriesTab(self.notebook, self),
@@ -94,6 +95,7 @@ class MainWindow(tk.Tk):
         self._builtin_tab_keys = {
             "Огляд": "overview",
             "Операції": "transactions",
+            "Калькулятор": "calculator",
             "Бюджети": "budgets",
             "Звіти": "reports",
             "Довідники": "directories",
