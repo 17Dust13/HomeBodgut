@@ -25,6 +25,7 @@ DATABASE_DIR = DATA_DIR / "databases"
 LEGACY_DATABASE_DIR = LEGACY_DATA_DIR / "databases"
 DATABASE_MIGRATION_STATE = DATABASE_DIR / ".legacy-migration.json"
 THEME_PATH = DATA_DIR / "homebudget_theme.json"
+CALCULATOR_SETTINGS_PATH = DATA_DIR / "calculator_settings.json"
 
 #: Попереднє розташування бази до переходу на каталог databases.
 LEGACY_DB_PATH = LEGACY_DATA_DIR / "budget.db"
@@ -34,6 +35,8 @@ DB_PATH = Path(os.environ.get("HOME_BUDGET_DB", DATABASE_DIR / "budget.db"))
 
 #: Символ національної валюти.
 CURRENCY = "₴"
+CURRENCY_CODES = ("UAH", "USD", "EUR")
+CURRENCY_SYMBOLS = {"UAH": CURRENCY, "USD": "$", "EUR": "€"}
 
 #: Поріг (у відсотках), після якого бюджет категорії вважається «під загрозою».
 BUDGET_WARNING_PERCENT = 80

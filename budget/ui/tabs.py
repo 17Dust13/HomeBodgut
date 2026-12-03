@@ -4,16 +4,26 @@ from __future__ import annotations
 
 import tkinter as tk
 from datetime import date
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
-from ..config import ACCOUNT_KINDS, BUDGET_WARNING_PERCENT
+from PIL import Image, ImageTk, UnidentifiedImageError
+
+from ..config import (ACCOUNT_KINDS, BUDGET_WARNING_PERCENT, CALCULATOR_SETTINGS_PATH,
+                      CURRENCY_CODES)
 from ..models import EXPENSE, INCOME, Note, TRANSACTION_TYPES, UserTab
 from ..reports import ReportService
 from ..repositories import RepositoryError
 from ..services import BudgetService, month_bounds, shift_month
-from ..validators import ValidationError, format_date, format_money, parse_date, validate_name
-from .calculator import CalculatorModel
+from ..validators import (ValidationError, format_currency_totals, format_date, format_money,
+                          parse_date, validate_name)
+from .calculator import (
+    MAX_CALCULATOR_HISTORY, CalculatorModel, convert_currency,
+    load_calculator_settings, save_calculator_settings,
+)
+from .calculator_dialogs import CurrencyRatesDialog
 from .dialogs import (AccountBalanceDialog, AccountDialog, BudgetDialog, CategoryDialog,
                       TransactionDialog, ask)
 from .widgets import (COLORS, FONT_FAMILY, MONTHS_SHORT, ChartFrame, MonthSelector, StatCard,
@@ -84,19 +94,67 @@ class BaseTab(ttk.Frame):
 class CalculatorTab(BaseTab):
     def __init__(self, master, app) -> None:
         super().__init__(master, app)
+        self.settings_path = CALCULATOR_SETTINGS_PATH
+        self.settings = load_calculator_settings(self.settings_path)
         self.calculator = CalculatorModel()
         self.display = tk.StringVar(value=self.calculator.display)
+        self.current_currency = tk.StringVar(value=self.settings["currency"])
+        self.target_currency = tk.StringVar()
+        self._gif_source = None
+        self._gif_index = 0
+        self._image_after_id = None
+        self._image_photo = None
 
-        panel = ttk.Frame(self, padding=12)
-        panel.pack(anchor="n", fill="x", expand=True)
+        layout = ttk.Frame(self)
+        layout.pack(fill="both", expand=True)
+        layout.columnconfigure(1, weight=1)
+        layout.rowconfigure(0, weight=1)
+
+        image_panel = ttk.Frame(layout, style="Card.TFrame", padding=14, width=240)
+        image_panel.grid(row=0, column=0, sticky="nsew")
+        image_panel.grid_propagate(False)
+        image_panel.columnconfigure(0, weight=1)
+        ttk.Label(image_panel, text="Моя картинка", style="Section.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.image_label = ttk.Label(
+            image_panel, text="Выберите изображение для оформления",
+            style="CalculatorImage.TLabel", anchor="center", justify="center",
+            wraplength=200)
+        self.image_label.grid(row=1, column=0, sticky="nsew", pady=12)
+        image_panel.rowconfigure(1, weight=1)
+        ttk.Button(image_panel, text="Выбрать GIF / изображение…",
+                   command=self._choose_image).grid(row=2, column=0, sticky="ew")
+        ttk.Button(image_panel, text="Убрать картинку",
+                   command=self._remove_image).grid(row=3, column=0, sticky="ew", pady=(8, 0))
+
+        panel = ttk.Frame(layout, style="Card.TFrame", padding=16)
+        panel.grid(row=0, column=1, sticky="nsew", padx=12)
         panel.columnconfigure(0, weight=1)
+        currency_row = ttk.Frame(panel)
+        currency_row.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ttk.Label(currency_row, text="Валюта расчёта").pack(side="left")
+        self.currency_box = ttk.Combobox(
+            currency_row, textvariable=self.current_currency, state="readonly", width=8)
+        self.currency_box.pack(side="left", padx=(8, 0))
+        self.currency_box.bind("<<ComboboxSelected>>", self._on_currency_changed)
+        ttk.Button(currency_row, text="Валюты и курсы…",
+                   command=self._edit_currencies).pack(side="right")
         ttk.Entry(
             panel, textvariable=self.display, state="readonly", justify="right",
             style="CalculatorDisplay.TEntry",
-        ).grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ).grid(row=1, column=0, sticky="ew", pady=(0, 8))
+
+        convert_row = ttk.Frame(panel)
+        convert_row.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(convert_row, text="Конвертировать в").pack(side="left")
+        self.target_box = ttk.Combobox(
+            convert_row, textvariable=self.target_currency, state="readonly", width=8)
+        self.target_box.pack(side="left", padx=(8, 0))
+        ttk.Button(convert_row, text="Пересчитать", style="Accent.TButton",
+                   command=self._convert_current).pack(side="right")
 
         keypad = ttk.Frame(panel)
-        keypad.grid(row=1, column=0, sticky="n")
+        keypad.grid(row=3, column=0, sticky="nsew")
         for column in range(4):
             keypad.columnconfigure(column, weight=1, uniform="calculator")
         for row in range(5):
@@ -129,11 +187,282 @@ class CalculatorTab(BaseTab):
                 keypad, text=label, command=lambda action=command: self._run(action),
                 style="Accent.TButton" if label == "=" else "TButton",
                 width=5,
-            ).grid(row=row, column=column, sticky="nsew", padx=3, pady=3, ipadx=6, ipady=7)
+            ).grid(row=row, column=column, sticky="nsew", padx=5, pady=5,
+                   ipadx=6, ipady=8)
+
+        history_panel = ttk.Frame(layout, style="Card.TFrame", padding=14, width=330)
+        history_panel.grid(row=0, column=2, sticky="nsew")
+        history_panel.grid_propagate(False)
+        history_panel.columnconfigure(0, weight=1)
+        history_panel.rowconfigure(1, weight=1)
+        history_header = ttk.Frame(history_panel, style="Card.TFrame")
+        history_header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(history_header, text="История вычислений",
+                  style="Section.TLabel").pack(side="left")
+        ttk.Button(history_header, text="Очистить", command=self._clear_history).pack(
+            side="right")
+        history_frame = ttk.Frame(history_panel, style="Card.TFrame")
+        history_frame.grid(row=1, column=0, sticky="nsew")
+        history_frame.rowconfigure(0, weight=1)
+        history_frame.columnconfigure(0, weight=1)
+        self.history_listbox = tk.Listbox(
+            history_frame, height=16, width=42, bd=0, relief="flat",
+            highlightthickness=0, activestyle="none", exportselection=False)
+        history_scroll = ttk.Scrollbar(
+            history_frame, orient="vertical", command=self.history_listbox.yview)
+        self.history_listbox.configure(yscrollcommand=history_scroll.set)
+        self.history_listbox.grid(row=0, column=0, sticky="nsew")
+        history_scroll.grid(row=0, column=1, sticky="ns")
+        self.history_listbox.bind("<<ListboxSelect>>", self._use_history_entry)
+        ttk.Label(history_panel,
+                  text="Хранятся последние 500 вычислений. Выберите строку, чтобы вернуть результат",
+                  style="Status.TLabel", wraplength=280).grid(
+                      row=2, column=0, sticky="w", pady=(8, 0))
+
+        self._refresh_currency_boxes()
+        self._refresh_history()
+        self._load_saved_image()
+        self.app.notebook.bind("<<NotebookTabChanged>>", self._sync_gif, add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
 
     def _run(self, action: Callable[[], None]) -> None:
         action()
         self.display.set(self.calculator.display)
+        if self.calculator.last_expression is not None:
+            currency = self.current_currency.get()
+            result = self.calculator.display
+            expression = (
+                f"{self.calculator.last_expression} = {result} {currency}")
+            self._record_history(expression, result, currency)
+
+    def _currency_codes(self) -> list[str]:
+        return [currency["code"] for currency in self.settings["currencies"]]
+
+    def _refresh_currency_boxes(self) -> None:
+        codes = self._currency_codes()
+        self.currency_box["values"] = codes
+        self.target_box["values"] = codes
+        if self.current_currency.get() not in codes:
+            self.current_currency.set("UAH")
+        target = self.target_currency.get()
+        if target not in codes or target == self.current_currency.get():
+            target = next(
+                (code for code in codes if code != self.current_currency.get()),
+                self.current_currency.get())
+        self.target_currency.set(target)
+
+    def _on_currency_changed(self, _event=None) -> None:
+        self.settings["currency"] = self.current_currency.get()
+        self._refresh_currency_boxes()
+        self._persist_settings()
+
+    def _persist_settings(self) -> None:
+        self.settings["currency"] = self.current_currency.get()
+        try:
+            save_calculator_settings(self.settings_path, self.settings)
+        except OSError as exc:
+            messagebox.showerror(
+                "Калькулятор",
+                f"Не удалось сохранить настройки калькулятора:\n{exc}",
+                parent=self.winfo_toplevel())
+
+    def _record_history(self, expression: str, result: str, currency: str) -> None:
+        self.settings["history"].insert(0, {
+            "expression": expression,
+            "result": result,
+            "currency": currency,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+        })
+        del self.settings["history"][MAX_CALCULATOR_HISTORY:]
+        self._refresh_history()
+        self._persist_settings()
+
+    def _refresh_history(self) -> None:
+        self.history_listbox.delete(0, "end")
+        for item in self.settings["history"]:
+            self.history_listbox.insert("end", item["expression"])
+
+    def _use_history_entry(self, _event=None) -> None:
+        selection = self.history_listbox.curselection()
+        if not selection:
+            return
+        item = self.settings["history"][selection[0]]
+        try:
+            value = Decimal(item["result"])
+        except InvalidOperation:
+            messagebox.showerror(
+                "История вычислений", "Результат в выбранной записи повреждён.",
+                parent=self.winfo_toplevel())
+            return
+        self.calculator.set_value(value)
+        self.display.set(self.calculator.display)
+        self.current_currency.set(item["currency"])
+        self.settings["currency"] = item["currency"]
+        self._refresh_currency_boxes()
+        self._persist_settings()
+
+    def _clear_history(self) -> None:
+        if not self.settings["history"]:
+            return
+        if not messagebox.askyesno(
+                "Очистить историю", "Удалить всю историю вычислений?",
+                parent=self.winfo_toplevel()):
+            return
+        self.settings["history"].clear()
+        self._refresh_history()
+        self._persist_settings()
+
+    def _edit_currencies(self) -> None:
+        dialog = CurrencyRatesDialog(self, self.settings["currencies"])
+        self.wait_window(dialog)
+        if dialog.result is None:
+            return
+        self.settings["currencies"] = dialog.result
+        valid_codes = set(self._currency_codes())
+        self.settings["history"] = [
+            item for item in self.settings["history"]
+            if item["currency"] in valid_codes]
+        self._refresh_currency_boxes()
+        self._refresh_history()
+        self._persist_settings()
+
+    def _convert_current(self) -> None:
+        try:
+            amount = Decimal(self.display.get())
+            result = convert_currency(
+                amount, self.current_currency.get(), self.target_currency.get(),
+                self.settings["currencies"])
+        except InvalidOperation:
+            messagebox.showwarning(
+                "Конвертация валют", "Введите корректную сумму.",
+                parent=self.winfo_toplevel())
+            return
+        except ValueError as exc:
+            messagebox.showwarning("Конвертация валют", str(exc), parent=self)
+            return
+        source = self.current_currency.get()
+        target = self.target_currency.get()
+        formatted = CalculatorModel.format_decimal(result)
+        self.calculator.set_value(result)
+        self.display.set(self.calculator.display)
+        self.current_currency.set(target)
+        self.target_currency.set(source)
+        self.settings["currency"] = target
+        self._record_history(
+            f"{amount} {source} → {formatted} {target}", formatted, target)
+        self._refresh_currency_boxes()
+
+    def _choose_image(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self.winfo_toplevel(),
+            title="Выберите картинку для калькулятора",
+            filetypes=[("Изображения", "*.gif *.png *.jpg *.jpeg *.bmp"),
+                       ("Все файлы", "*.*")],
+        )
+        if not path:
+            return
+        if not self._open_image(path):
+            return
+        self.settings["image_path"] = path
+        self._persist_settings()
+
+    def _remove_image(self) -> None:
+        self._stop_gif()
+        self.settings["image_path"] = ""
+        self._image_photo = None
+        self.image_label.configure(image="", text="Выберите изображение для оформления")
+        self._persist_settings()
+
+    def _load_saved_image(self) -> None:
+        path = self.settings["image_path"]
+        if path and not self._open_image(path):
+            self.image_label.configure(
+                image="", text="Не удалось открыть сохранённую картинку.\nВыберите другую.")
+
+    def _open_image(self, path: str) -> bool:
+        self._stop_gif()
+        self._image_photo = None
+        try:
+            image = Image.open(path)
+            if getattr(image, "n_frames", 1) > 1:
+                self._gif_source = image
+                self._gif_index = 0
+                if self._is_active():
+                    if not self._show_gif_frame():
+                        return False
+                else:
+                    image.seek(0)
+                    self._show_image_frame(image.convert("RGBA"))
+                    self._gif_index = 1 % image.n_frames
+            else:
+                frame = image.convert("RGBA")
+                image.close()
+                self._show_image_frame(frame)
+        except (OSError, UnidentifiedImageError) as exc:
+            self.image_label.configure(
+                image="", text=f"Не удалось открыть картинку:\n{exc}")
+            if self.settings["image_path"] == path:
+                self.settings["image_path"] = ""
+                self._persist_settings()
+            else:
+                messagebox.showerror(
+                    "Картинка калькулятора", f"Не удалось открыть изображение:\n{exc}",
+                    parent=self.winfo_toplevel())
+            return False
+        return True
+
+    def _show_image_frame(self, frame) -> None:
+        frame.thumbnail((210, 330), Image.Resampling.LANCZOS)
+        self._image_photo = ImageTk.PhotoImage(frame)
+        self.image_label.configure(image=self._image_photo, text="")
+
+    def _show_gif_frame(self) -> bool:
+        source = self._gif_source
+        if source is None:
+            return False
+        try:
+            source.seek(self._gif_index)
+            frame = source.convert("RGBA")
+            duration = max(40, int(source.info.get("duration", 100)))
+            self._show_image_frame(frame)
+            self._gif_index = (self._gif_index + 1) % source.n_frames
+            self._image_after_id = self.after(max(80, duration), self._show_gif_frame)
+            return True
+        except (OSError, EOFError, ValueError) as exc:
+            self._stop_gif()
+            self.image_label.configure(
+                image="", text=f"Не удалось воспроизвести GIF:\n{exc}")
+            return False
+
+    def _is_active(self) -> bool:
+        return self.app.notebook.select() == str(self)
+
+    def _sync_gif(self, _event=None) -> None:
+        if self._gif_source is None:
+            return
+        if self._is_active():
+            if self._image_after_id is None:
+                self._show_gif_frame()
+        else:
+            self._pause_gif()
+
+    def _pause_gif(self) -> None:
+        if self._image_after_id is not None:
+            try:
+                self.after_cancel(self._image_after_id)
+            except tk.TclError:
+                pass
+            self._image_after_id = None
+
+    def _stop_gif(self) -> None:
+        self._pause_gif()
+        if self._gif_source is not None:
+            self._gif_source.close()
+            self._gif_source = None
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is self:
+            self._stop_gif()
 
 
 # ===================================================================== ОГЛЯД
@@ -153,46 +482,78 @@ class DashboardTab(BaseTab):
         cards.pack(fill="x", pady=12)
         self.card_income = StatCard(cards, "Доходи за місяць")
         self.card_expense = StatCard(cards, "Витрати за місяць")
-        self.card_balance = StatCard(cards, "Різниця (заощадження)")
+        self.card_balance = StatCard(cards, "Різниця (заощадження)", featured=True)
         self.card_forecast = StatCard(cards, "Прогноз витрат на кінець місяця")
         for i, card in enumerate((self.card_income, self.card_expense, self.card_balance,
                                   self.card_forecast)):
-            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
+            card.grid(row=0, column=i, sticky="nsew",
+                      padx=(0 if i == 0 else 10, 0))
             cards.columnconfigure(i, weight=1)
 
         middle = ttk.Frame(self)
         middle.pack(fill="both", expand=True)
-        left = ttk.Frame(middle)
+        left = ttk.Frame(middle, width=410)
         left.pack(side="left", fill="y")
-        ttk.Label(left, text="Залишки на рахунках", style="Title.TLabel").pack(anchor="w")
-        self.accounts_tree = make_tree(left, [("name", "Рахунок", 170, "w"),
-                                              ("balance", "Залишок", 150, "e")], height=6)
+        left.pack_propagate(False)
+
+        accounts_panel = ttk.Frame(left, style="Card.TFrame", padding=14)
+        accounts_panel.pack(fill="x", pady=(0, 12))
+        ttk.Label(accounts_panel, text="Залишки на рахунках",
+                  style="Section.TLabel").pack(anchor="w")
+        self.accounts_tree = make_tree(
+            accounts_panel, [("name", "Рахунок", 165, "w"),
+                             ("balance", "Залишок", 145, "e")], height=5)
+        self.accounts_tree.container.configure(style="Card.TFrame")
         self.accounts_tree.bind("<Double-1>", self.edit_account_balance)
-        self.accounts_tree.container.pack(fill="x", pady=(4, 10))
-        ttk.Label(left, text="Сповіщення бюджету", style="Title.TLabel").pack(anchor="w")
-        self.alerts = tk.Listbox(left, height=8, width=50, bd=1, relief="solid",
+        self.accounts_tree.container.pack(fill="x", pady=(10, 0))
+
+        alerts_panel = ttk.Frame(left, style="Card.TFrame", padding=14)
+        alerts_panel.pack(fill="both", expand=True)
+        ttk.Label(alerts_panel, text="Сповіщення бюджету",
+                  style="Section.TLabel").pack(anchor="w")
+        self.alerts = tk.Listbox(alerts_panel, height=6, width=50, bd=0, relief="flat",
                                  highlightthickness=0, activestyle="none")
-        self.alerts.pack(fill="both", expand=True, pady=(4, 0))
-        self.chart = ChartFrame(middle, width=5.6, height=3.4)
-        self.chart.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        self.alerts.pack(fill="both", expand=True, pady=(8, 0))
+        chart_panel = ttk.Frame(middle)
+        chart_panel.pack(side="left", fill="both", expand=True, padx=(14, 0))
+        chart_toolbar = ttk.Frame(chart_panel)
+        chart_toolbar.pack(fill="x")
+        ttk.Label(chart_toolbar, text="Валюта діаграми:").pack(side="left")
+        self.chart_currency = ttk.Combobox(
+            chart_toolbar, state="readonly", width=7, values=CURRENCY_CODES)
+        self.chart_currency.current(0)
+        self.chart_currency.pack(side="left", padx=(6, 0))
+        self.chart_currency.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
+        self.chart = ChartFrame(chart_panel, width=5.6, height=3.4)
+        self.chart.pack(fill="both", expand=True, pady=(6, 0))
 
     def refresh(self) -> None:
         month = self.selector.month
         summary = self.service.month_summary(month)
-        forecast = self.service.expense_forecast(month)
-        self.card_income.set(format_money(summary.income), COLORS["income"])
-        self.card_expense.set(format_money(summary.expense), COLORS["expense"])
-        self.card_balance.set(format_money(summary.balance),
-                              COLORS["income"] if summary.balance >= 0 else COLORS["expense"],
-                              f"норма заощаджень {summary.savings_rate:.1f}%")
-        self.card_forecast.set(format_money(forecast), hint="лінійна екстраполяція")
+        forecast = self.service.expense_forecasts(month)
+        self.card_income.set(format_currency_totals(summary.income_by_currency), COLORS["income"])
+        self.card_expense.set(format_currency_totals(summary.expense_by_currency), COLORS["expense"])
+        balance_totals = summary.balance_by_currency
+        balance_color = COLORS["income"] if all(
+            amount >= 0 for amount in balance_totals.values()) else COLORS["expense"]
+        rates = summary.savings_rates
+        rate_hint = ("Норма заощаджень: " + " · ".join(
+            f"{currency} {rate:.1f}%" for currency, rate in rates.items())
+            if rates else "Норма заощаджень: немає доходів")
+        self.card_balance.set(format_currency_totals(balance_totals), balance_color, rate_hint)
+        self.card_forecast.set(format_currency_totals(forecast), hint="лінійна екстраполяція")
 
         self.accounts_tree.delete(*self.accounts_tree.get_children())
-        for account, balance in self.service.account_balances():
+        account_balances = self.service.account_balances()
+        totals: dict[str, int] = {}
+        for account, balance in account_balances:
             self.accounts_tree.insert("", "end", iid=str(account.id),
-                                      values=(account.name, format_money(balance)))
-        self.accounts_tree.insert("", "end", values=("Разом", format_money(
-            self.service.total_balance())), iid="total", tags=("income",))
+                                      values=(account.name,
+                                              format_money(balance, currency=account.currency)))
+            totals[account.currency] = totals.get(account.currency, 0) + balance
+        self.accounts_tree.insert("", "end", values=("Разом по валютах",
+                                                     format_currency_totals(totals)),
+                                  iid="total", tags=("income",))
 
         self.alerts.delete(0, "end")
         alerts = self.service.budget_alerts(month)
@@ -200,9 +561,11 @@ class DashboardTab(BaseTab):
             self.alerts.insert("end", " " + text)
             self.alerts.itemconfig("end", fg=COLORS["expense"] if alerts else COLORS["income"])
 
-        shares = self.reports.category_breakdown(*month_bounds(month), EXPENSE)
+        currency = self.chart_currency.get() or "UAH"
+        shares = self.reports.category_breakdown(*month_bounds(month), EXPENSE, currency)
         self.chart.pie([s.name for s in shares], [s.total / 100 for s in shares],
-                       [s.color for s in shares], f"Структура витрат: {month_title(month)}")
+                       [s.color for s in shares],
+                       f"Структура витрат ({currency}): {month_title(month)}")
 
     def edit_account_balance(self, event) -> None:
         item_id = self.accounts_tree.identify_row(event.y)
@@ -349,19 +712,21 @@ class TransactionsTab(BaseTab):
             messagebox.showwarning("Фільтр", str(exc), parent=self)
             return
         self.tree.delete(*self.tree.get_children())
-        income = expense = 0
+        income: dict[str, int] = {}
+        expense: dict[str, int] = {}
         for t in self.items:
             sign = "+" if t.type == INCOME else "−"
             self.tree.insert("", "end", iid=str(t.id), tags=(t.type,), values=(
                 t.date.strftime("%d.%m.%Y"), TRANSACTION_TYPES[t.type], t.category_name,
-                t.account_name, f"{sign}{format_money(t.amount)}", t.note))
-            if t.type == INCOME:
-                income += t.amount
-            else:
-                expense += t.amount
+                t.account_name, f"{sign}{format_money(t.amount, currency=t.currency)}", t.note))
+            totals = income if t.type == INCOME else expense
+            totals[t.currency] = totals.get(t.currency, 0) + t.amount
+        balance = {currency: income.get(currency, 0) - expense.get(currency, 0)
+                   for currency in income.keys() | expense.keys()}
         self.footer.configure(text=f"Операцій: {len(self.items)}    Доходи: "
-                                   f"{format_money(income)}    Витрати: {format_money(expense)}"
-                                   f"    Різниця: {format_money(income - expense)}")
+                                   f"{format_currency_totals(income)}    Витрати: "
+                                   f"{format_currency_totals(expense)}    Різниця: "
+                                   f"{format_currency_totals(balance)}")
 
     def _selected(self):
         sel = self.tree.selection()
@@ -373,6 +738,11 @@ class TransactionsTab(BaseTab):
 
     def edit(self) -> None:
         selected = self._selected()
+        if len(selected) > 1 and len({t.currency for t in selected}) > 1:
+            messagebox.showwarning(
+                "Операції", "Для масового редагування оберіть операції однієї валюти.",
+                parent=self)
+            return
         if selected and ask(lambda: TransactionDialog(
                 self, self.service, transaction=selected[0], transactions=selected)):
             self.app.refresh_all("Операцію змінено")
@@ -384,7 +754,7 @@ class TransactionsTab(BaseTab):
         if len(selected) == 1:
             t = selected[0]
             prompt = (f"Видалити операцію «{t.category_name}» на суму "
-                      f"{format_money(t.amount)} від {t.date:%d.%m.%Y}?")
+                      f"{format_money(t.amount, currency=t.currency)} від {t.date:%d.%m.%Y}?")
         else:
             prompt = f"Видалити всі {len(selected)} обрані операції?"
         if messagebox.askyesno("Підтвердження", prompt, parent=self):
@@ -430,7 +800,8 @@ class BudgetsTab(BaseTab):
         ttk.Button(top, text="Встановити ліміт…", style="Accent.TButton",
                    command=self.add).pack(side="right")
         self.tree = make_tree(self, [
-            ("category", "Категорія", 190, "w"), ("limit", "Ліміт", 120, "e"),
+            ("category", "Категорія", 170, "w"), ("currency", "Валюта", 65, "center"),
+            ("limit", "Ліміт", 110, "e"),
             ("spent", "Витрачено", 120, "e"), ("left", "Залишок", 120, "e"),
             ("bar", "Використання", 180, "w"), ("forecast", "Прогноз", 120, "e"),
             ("state", "Стан", 140, "center")], height=14)
@@ -450,20 +821,24 @@ class BudgetsTab(BaseTab):
     def refresh(self) -> None:
         self.tree.delete(*self.tree.get_children())
         self.statuses = {}
-        total_limit = total_spent = 0
+        total_limit: dict[str, int] = {}
+        total_spent: dict[str, int] = {}
         states = {"ok": "У межах", "warning": "Під загрозою", "exceeded": "Перевищено"}
         for s in self.service.budget_status(self.selector.month):
             state = s.state(BUDGET_WARNING_PERCENT)
             self.statuses[str(s.budget_id)] = s
             self.tree.insert("", "end", iid=str(s.budget_id),
                              tags=(state,) if state != "ok" else (), values=(
-                    s.category_name, format_money(s.limit_amount), format_money(s.spent),
-                    format_money(s.remaining), f"{progress_text(s.percent)} {s.percent:.0f}%",
-                    format_money(s.forecast), states[state]))
-            total_limit += s.limit_amount
-            total_spent += s.spent
-        self.footer.configure(text=f"Разом ліміт: {format_money(total_limit)}    "
-                                   f"Витрачено: {format_money(total_spent)}")
+                    s.category_name, s.currency,
+                    format_money(s.limit_amount, currency=s.currency),
+                    format_money(s.spent, currency=s.currency),
+                    format_money(s.remaining, currency=s.currency),
+                    f"{progress_text(s.percent)} {s.percent:.0f}%",
+                    format_money(s.forecast, currency=s.currency), states[state]))
+            total_limit[s.currency] = total_limit.get(s.currency, 0) + s.limit_amount
+            total_spent[s.currency] = total_spent.get(s.currency, 0) + s.spent
+        self.footer.configure(text=f"Разом ліміт: {format_currency_totals(total_limit)}    "
+                                   f"Витрачено: {format_currency_totals(total_spent)}")
 
     def add(self) -> None:
         if ask(lambda: BudgetDialog(self, self.service, self.selector.month)):
@@ -487,7 +862,8 @@ class BudgetsTab(BaseTab):
                 missing.append(budget_id)
                 continue
             if ask(lambda s=status: BudgetDialog(
-                    self, self.service, self.selector.month, s.category_id, s.limit_amount)):
+                    self, self.service, self.selector.month, s.category_id, s.limit_amount,
+                    s.currency, s.budget_id)):
                 changed = True
         if changed:
             self.app.refresh_all("Обрані ліміти змінено")
@@ -526,6 +902,11 @@ class ReportsTab(BaseTab):
         self.year.insert(0, str(date.today().year))
         self.year.pack(side="left", padx=6)
         self.year.bind("<Return>", lambda e: self.refresh())
+        self.currency_box = ttk.Combobox(
+            top, state="readonly", width=7, values=CURRENCY_CODES)
+        self.currency_box.current(0)
+        self.currency_box.pack(side="left", padx=(0, 10))
+        self.currency_box.bind("<<ComboboxSelected>>", lambda e: self.refresh())
         self.type_box = ttk.Combobox(top, state="readonly", width=12,
                                      values=["Витрати", "Доходи"])
         self.type_box.current(0)
@@ -549,21 +930,25 @@ class ReportsTab(BaseTab):
             year = int(self.year.get())
         except ValueError:
             return
-        data = self.reports.monthly_dynamics(year)
+        currency = self.currency_box.get() or "UAH"
+        data = self.reports.monthly_dynamics(year, currency)
         self.bar_chart.bars(MONTHS_SHORT, [i / 100 for _, i, _ in data],
-                            [e / 100 for _, _, e in data], f"Доходи та витрати за {year} рік, грн")
+                            [e / 100 for _, _, e in data],
+                            f"Доходи та витрати за {year} рік, {currency}")
         type_ = EXPENSE if self.type_box.current() == 0 else INCOME
-        shares = self.reports.category_breakdown(date(year, 1, 1), date(year, 12, 31), type_)
+        shares = self.reports.category_breakdown(
+            date(year, 1, 1), date(year, 12, 31), type_, currency)
         self.tree.delete(*self.tree.get_children())
         for s in shares:
-            self.tree.insert("", "end", values=(s.name, format_money(s.total), s.count,
-                                                f"{s.percent:.1f}%"))
+            self.tree.insert("", "end", values=(
+                s.name, format_money(s.total, currency=currency), s.count, f"{s.percent:.1f}%"))
         income = sum(i for _, i, _ in data)
         expense = sum(e for _, _, e in data)
-        avg = self.reports.average_monthly_expense(year)
-        self.summary.configure(text=f"За рік: доходи {format_money(income)}, витрати "
-                                    f"{format_money(expense)}, середні витрати/міс. "
-                                    f"{format_money(avg)}")
+        avg = self.reports.average_monthly_expense(year, currency)
+        self.summary.configure(
+            text=f"За рік: доходи {format_money(income, currency=currency)}, витрати "
+                 f"{format_money(expense, currency=currency)}, середні витрати/міс. "
+                 f"{format_money(avg, currency=currency)}")
 
 
 class NotesTab(BaseTab):
@@ -814,8 +1199,10 @@ class DirectoriesTab(BaseTab):
         ttk.Button(bar, text="Змінити (Ctrl+E)", command=self.edit_account).pack(
             side="left", padx=6)
         ttk.Button(bar, text="Видалити (Del)", command=self.delete_account).pack(side="left")
-        self.acc_tree = make_tree(acc, [("name", "Назва", 160, "w"), ("kind", "Тип", 165, "w"),
-                                        ("balance", "Залишок", 110, "e")], height=14)
+        self.acc_tree = make_tree(
+            acc, [("name", "Назва", 145, "w"), ("kind", "Тип", 140, "w"),
+                  ("currency", "Валюта", 65, "center"), ("balance", "Залишок", 110, "e")],
+            height=14)
         self.acc_tree.container.pack(fill="both", expand=True)
         ttk.Label(acc, text="Ctrl+ЛКМ — кілька · перетягування — діапазон",
                   style="Status.TLabel").pack(anchor="w")
@@ -851,7 +1238,8 @@ class DirectoriesTab(BaseTab):
         self.acc_tree.delete(*self.acc_tree.get_children())
         for a, balance in self.service.account_balances():
             self.acc_tree.insert("", "end", iid=str(a.id), values=(
-                a.name, ACCOUNT_KINDS[a.kind], format_money(balance)))
+                a.name, ACCOUNT_KINDS[a.kind], a.currency,
+                format_money(balance, currency=a.currency)))
         self.cat_tree.delete(*self.cat_tree.get_children())
         for c in self.service.categories.list(include_archived=self.show_archived.get()):
             color_tag = f"category_color_{c.id}"

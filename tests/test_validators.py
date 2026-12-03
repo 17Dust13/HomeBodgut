@@ -94,6 +94,8 @@ class OtherValidatorsTests(unittest.TestCase):
         self.assertEqual(format_money(123456789), "1 234 567,89 ₴")
         self.assertEqual(format_money(-505, with_currency=False), "-5,05")
         self.assertEqual(format_money(0), "0,00 ₴")
+        self.assertEqual(format_money(12345, currency="USD"), "123,45 $")
+        self.assertEqual(format_money(12345, currency="EUR"), "123,45 €")
 
 
 if __name__ == "__main__":

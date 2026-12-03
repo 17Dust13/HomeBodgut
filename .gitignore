@@ -3,3 +3,5 @@ databases/
 HomeBudget.lnk
 build/
 dist/
+__pycache__/
+*.py[cod]

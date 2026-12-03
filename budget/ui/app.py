@@ -13,7 +13,7 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
 from .. import __app_name__, __version__
-from ..config import DATABASE_DIR, THEME_PATH
+from ..config import CURRENCY_CODES, DATABASE_DIR, THEME_PATH
 from ..database import Database
 from ..reports import ReportService
 from ..repositories import NotesRepository, RepositoryError, TabStateRepository
@@ -79,8 +79,31 @@ class MainWindow(tk.Tk):
         self.header_subtitle = ttk.Label(
             header, text=self.appearance["header_subtitle"], style="HeaderSub.TLabel")
         self.header_subtitle.pack(side="left", padx=12)
-        self.total_label = ttk.Label(header, text="", style="Header.TLabel")
-        self.total_label.pack(side="right")
+
+        self.header_totals = ttk.Frame(header, style="Header.TFrame")
+        self.header_totals.pack(side="right")
+        self.header_savings = ttk.Frame(header, style="Header.TFrame")
+        self.header_savings.pack(side="right", padx=(12, 0))
+        ttk.Separator(
+            self.header_totals, orient="vertical", style="HeaderSeparator.TSeparator"
+        ).pack(side="left", fill="y", padx=(0, 12))
+        ttk.Label(
+            self.header_savings, text="Заощадження",
+            style="HeaderSectionTitle.TLabel"
+        ).pack(anchor="e")
+        ttk.Label(
+            self.header_totals, text="Усього коштів",
+            style="HeaderSectionTitle.TLabel"
+        ).pack(anchor="e")
+        self.savings_labels: dict[str, ttk.Label] = {}
+        self.total_labels: dict[str, ttk.Label] = {}
+        for currency in CURRENCY_CODES:
+            self.savings_labels[currency] = ttk.Label(
+                self.header_savings, text="", style="HeaderValue.TLabel")
+            self.savings_labels[currency].pack(anchor="e")
+            self.total_labels[currency] = ttk.Label(
+                self.header_totals, text="", style="HeaderValue.TLabel")
+            self.total_labels[currency].pack(anchor="e")
 
         self.notebook = ttk.Notebook(self)
         self.tabs = {
@@ -106,7 +129,7 @@ class MainWindow(tk.Tk):
                 self.notebook.add(tab, text=title)
         self._user_tab_widgets = {}
         self._load_user_tabs()
-        self.notebook.bind("<<NotebookTabChanged>>", self._on_notebook_tab_changed)
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_notebook_tab_changed, add="+")
         self._tab_drag = {
             "widget": "", "moved": False, "ghost": None, "ghost_pos": None,
             "ghost_target": None, "ghost_animation_id": None,
@@ -608,7 +631,8 @@ class MainWindow(tk.Tk):
             tab.refresh()
 
     def _tab_index_at(self, x: int, y: int) -> int | None:
-        if self.notebook.identify(x, y) not in {"tab", "focus", "label", "padding"}:
+        if self.notebook.identify(x, y) not in {
+                "tab", "focus", "label", "padding", "HomeBudget.SpacedNotebookTab"}:
             return None
         try:
             return self.notebook.index(f"@{x},{y}")
@@ -802,7 +826,23 @@ class MainWindow(tk.Tk):
     def refresh_all(self, status: str = "") -> None:
         for tab in self.tabs.values():
             tab.refresh()
-        self.total_label.configure(text=f"Усього коштів: {format_money(self.service.total_balance())}")
+        totals = self.service.total_balances()
+        savings = self.service.total_balances("savings")
+        for currency in CURRENCY_CODES:
+            total = totals.get(currency)
+            if total is None:
+                self.total_labels[currency].pack_forget()
+            else:
+                self.total_labels[currency].configure(
+                    text=f"{currency}: {format_money(total, currency=currency)}")
+                self.total_labels[currency].pack(anchor="e")
+            saving = savings.get(currency)
+            if saving is None:
+                self.savings_labels[currency].pack_forget()
+            else:
+                self.savings_labels[currency].configure(
+                    text=f"{currency}: {format_money(saving, currency=currency)}")
+                self.savings_labels[currency].pack(anchor="e")
         if status:
             self.set_status(status)
 

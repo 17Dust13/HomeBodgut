@@ -24,14 +24,16 @@ class AccountRepository:
 
     @staticmethod
     def _to_model(row: sqlite3.Row) -> Account:
-        return Account(row["name"], row["kind"], row["initial_balance"], row["id"])
+        return Account(row["name"], row["kind"], row["initial_balance"], row["id"],
+                       row["currency"])
 
     def add(self, account: Account) -> int:
         try:
             with self.db.transaction() as cur:
                 cur.execute(
-                    "INSERT INTO accounts(name, kind, initial_balance) VALUES (?, ?, ?)",
-                    (account.name, account.kind, account.initial_balance),
+                    "INSERT INTO accounts(name, kind, initial_balance, currency) "
+                    "VALUES (?, ?, ?, ?)",
+                    (account.name, account.kind, account.initial_balance, account.currency),
                 )
                 return cur.lastrowid
         except sqlite3.IntegrityError as exc:
@@ -41,8 +43,10 @@ class AccountRepository:
         try:
             with self.db.transaction() as cur:
                 cur.execute(
-                    "UPDATE accounts SET name = ?, kind = ?, initial_balance = ? WHERE id = ?",
-                    (account.name, account.kind, account.initial_balance, account.id),
+                    "UPDATE accounts SET name = ?, kind = ?, initial_balance = ?, currency = ? "
+                    "WHERE id = ?",
+                    (account.name, account.kind, account.initial_balance, account.currency,
+                     account.id),
                 )
         except sqlite3.IntegrityError as exc:
             raise RepositoryError(f"Рахунок «{account.name}» уже існує.") from exc
@@ -75,6 +79,29 @@ class AccountRepository:
             """
         )
         return {r["id"]: r["balance"] for r in rows}
+
+    def balance_totals(self, kind: Optional[str] = None) -> dict[str, int]:
+        """Поточні залишки, згруповані за валютою."""
+        where = "WHERE a.kind = ?" if kind else ""
+        params = (kind,) if kind else ()
+        rows = self.db.query(
+            f"""
+            SELECT currency, SUM(balance) AS total
+            FROM (
+                SELECT a.currency,
+                       a.initial_balance
+                       + COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount
+                                           ELSE -t.amount END), 0) AS balance
+                FROM accounts a
+                LEFT JOIN transactions t ON t.account_id = a.id
+                {where}
+                GROUP BY a.id
+            )
+            GROUP BY currency
+            """,
+            params,
+        )
+        return {row["currency"]: row["total"] for row in rows}
 
 
 class CategoryRepository:
@@ -140,7 +167,8 @@ class CategoryRepository:
 
 class TransactionRepository:
     _SELECT = """
-        SELECT t.*, c.name AS category_name, a.name AS account_name
+        SELECT t.*, c.name AS category_name, a.name AS account_name,
+               a.currency AS account_currency
         FROM transactions t
         JOIN categories c ON c.id = t.category_id
         JOIN accounts   a ON a.id = t.account_id
@@ -161,6 +189,7 @@ class TransactionRepository:
             id=row["id"],
             category_name=row["category_name"],
             account_name=row["account_name"],
+            currency=row["account_currency"],
         )
 
     def add(self, t: Transaction) -> int:
@@ -254,39 +283,58 @@ class TransactionRepository:
         sql += " ORDER BY t.date DESC, t.id DESC"
         return [self._to_model(r) for r in self.db.query(sql, tuple(params))]
 
-    def totals(self, date_from: date, date_to: date) -> tuple[int, int]:
-        """Сумарні доходи та витрати за період."""
+    def totals(self, date_from: date, date_to: date,
+               currency: str = "UAH") -> tuple[int, int]:
+        """Сумарні доходи та витрати за період у вибраній валюті."""
         row = self.db.query_one(
             """
             SELECT COALESCE(SUM(CASE WHEN type = 'income'  THEN amount END), 0) AS income,
                    COALESCE(SUM(CASE WHEN type = 'expense' THEN amount END), 0) AS expense
-            FROM transactions WHERE date BETWEEN ? AND ?
+            FROM transactions t JOIN accounts a ON a.id = t.account_id
+            WHERE date BETWEEN ? AND ? AND a.currency = ?
             """,
-            (date_from.isoformat(), date_to.isoformat()),
+            (date_from.isoformat(), date_to.isoformat(), currency),
         )
         return row["income"], row["expense"]
 
-    def sum_by_category(self, date_from: date, date_to: date, type_: str) -> list[sqlite3.Row]:
+    def totals_by_currency(self, date_from: date, date_to: date) -> dict[str, tuple[int, int]]:
+        rows = self.db.query(
+            """
+            SELECT a.currency,
+                   COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount END), 0) AS income,
+                   COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount END), 0) AS expense
+            FROM transactions t JOIN accounts a ON a.id = t.account_id
+            WHERE t.date BETWEEN ? AND ?
+            GROUP BY a.currency
+            """,
+            (date_from.isoformat(), date_to.isoformat()),
+        )
+        return {row["currency"]: (row["income"], row["expense"]) for row in rows}
+
+    def sum_by_category(self, date_from: date, date_to: date, type_: str,
+                        currency: str = "UAH") -> list[sqlite3.Row]:
         return self.db.query(
             """
             SELECT c.id, c.name, c.color, SUM(t.amount) AS total, COUNT(*) AS cnt
             FROM transactions t JOIN categories c ON c.id = t.category_id
-            WHERE t.type = ? AND t.date BETWEEN ? AND ?
+            JOIN accounts a ON a.id = t.account_id
+            WHERE t.type = ? AND t.date BETWEEN ? AND ? AND a.currency = ?
             GROUP BY c.id ORDER BY total DESC
             """,
-            (type_, date_from.isoformat(), date_to.isoformat()),
+            (type_, date_from.isoformat(), date_to.isoformat(), currency),
         )
 
-    def monthly_totals(self, year: int) -> list[sqlite3.Row]:
+    def monthly_totals(self, year: int, currency: str = "UAH") -> list[sqlite3.Row]:
         return self.db.query(
             """
             SELECT substr(date, 1, 7) AS month,
                    COALESCE(SUM(CASE WHEN type = 'income'  THEN amount END), 0) AS income,
                    COALESCE(SUM(CASE WHEN type = 'expense' THEN amount END), 0) AS expense
-            FROM transactions WHERE substr(date, 1, 4) = ?
+            FROM transactions t JOIN accounts a ON a.id = t.account_id
+            WHERE substr(date, 1, 4) = ? AND a.currency = ?
             GROUP BY month ORDER BY month
             """,
-            (str(year),),
+            (str(year), currency),
         )
 
 
@@ -299,16 +347,33 @@ class BudgetRepository:
         with self.db.transaction() as cur:
             cur.execute(
                 """
-                INSERT INTO budgets(category_id, month, limit_amount) VALUES (?, ?, ?)
-                ON CONFLICT(category_id, month) DO UPDATE SET limit_amount = excluded.limit_amount
+                INSERT INTO budgets(category_id, month, limit_amount, currency)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(category_id, month, currency)
+                DO UPDATE SET limit_amount = excluded.limit_amount
                 """,
-                (budget.category_id, budget.month, budget.limit_amount),
+                (budget.category_id, budget.month, budget.limit_amount, budget.currency),
             )
             row = cur.execute(
-                "SELECT id FROM budgets WHERE category_id = ? AND month = ?",
-                (budget.category_id, budget.month),
+                "SELECT id FROM budgets WHERE category_id = ? AND month = ? AND currency = ?",
+                (budget.category_id, budget.month, budget.currency),
             ).fetchone()
             return row["id"]
+
+    def update(self, budget_id: int, budget: Budget) -> None:
+        try:
+            with self.db.transaction() as cur:
+                cur.execute(
+                    "UPDATE budgets SET category_id = ?, month = ?, limit_amount = ?, "
+                    "currency = ? WHERE id = ?",
+                    (budget.category_id, budget.month, budget.limit_amount, budget.currency,
+                     budget_id),
+                )
+                if cur.rowcount == 0:
+                    raise RepositoryError("Ліміт не знайдено.")
+        except sqlite3.IntegrityError as exc:
+            raise RepositoryError(
+                "Ліміт для цієї категорії, місяця та валюти вже існує.") from exc
 
     def delete(self, budget_id: int) -> None:
         with self.db.transaction() as cur:
@@ -318,10 +383,13 @@ class BudgetRepository:
         """Ліміти місяця разом із фактичними витратами за категорією."""
         return self.db.query(
             """
-            SELECT b.id, b.category_id, b.limit_amount, c.name AS category_name,
+            SELECT b.id, b.category_id, b.limit_amount, b.currency,
+                   c.name AS category_name,
                    COALESCE((SELECT SUM(t.amount) FROM transactions t
+                             JOIN accounts a ON a.id = t.account_id
                              WHERE t.category_id = b.category_id AND t.type = 'expense'
-                               AND substr(t.date, 1, 7) = b.month), 0) AS spent
+                               AND substr(t.date, 1, 7) = b.month
+                               AND a.currency = b.currency), 0) AS spent
             FROM budgets b JOIN categories c ON c.id = b.category_id
             WHERE b.month = ?
             ORDER BY c.name
@@ -334,8 +402,8 @@ class BudgetRepository:
         with self.db.transaction() as cur:
             cur.execute(
                 """
-                INSERT OR IGNORE INTO budgets(category_id, month, limit_amount)
-                SELECT category_id, ?, limit_amount FROM budgets WHERE month = ?
+                INSERT OR IGNORE INTO budgets(category_id, month, limit_amount, currency)
+                SELECT category_id, ?, limit_amount, currency FROM budgets WHERE month = ?
                 """,
                 (target, source),
             )

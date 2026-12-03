@@ -138,11 +138,11 @@ class BalanceTests(ServiceTestCase):
         self.svc.set_account_balance(self.cash, "-25")
 
         self.assertEqual(self.svc.accounts.balances()[self.cash], -2500)
-        self.svc.update_account(self.cash, "Готівка", "cash", "-25")
+        self.svc.update_account(self.cash, "Готівка", "cash", "-25", "UAH")
         self.assertEqual(self.svc.accounts.get(self.cash).initial_balance, -2500)
 
     def test_balances(self):
-        self.svc.update_account(self.cash, "Готівка", "cash", "1000")
+        self.svc.update_account(self.cash, "Готівка", "cash", "1000", "UAH")
         self.svc.add_transaction(INCOME, "5000", "01.03.2026", self.salary, self.card)
         self.svc.add_transaction(EXPENSE, "300,50", "02.03.2026", self.food, self.cash)
         self.svc.add_transaction(EXPENSE, "1200", "03.03.2026", self.food, self.card)
@@ -169,6 +169,37 @@ class BalanceTests(ServiceTestCase):
         with self.assertRaises(ValidationError):
             self.svc.delete_account(self.cash)  # останній рахунок
 
+    def test_currency_balances_are_grouped_and_used_currency_is_immutable(self):
+        usd = self.svc.add_account("Долари", "cash", "100", "USD")
+        eur_savings = self.svc.add_account("Євро накопичення", "savings", "50", "EUR")
+        self.svc.add_transaction(EXPENSE, "10", "01.03.2026", self.food, usd)
+
+        self.assertEqual(self.svc.total_balances(), {"UAH": 0, "USD": 9000, "EUR": 5000})
+        self.assertEqual(self.svc.total_balances("savings"), {"EUR": 5000})
+        self.assertEqual(self.svc.total_balance("USD"), 9000)
+        self.assertEqual(self.svc.find_transactions()[0].currency, "USD")
+        with self.assertRaises(ValidationError):
+            self.svc.update_account(usd, "Долари", "cash", "100", "EUR")
+
+    def test_existing_transaction_cannot_be_moved_to_another_currency(self):
+        usd = self.svc.add_account("Долари", "cash", "0", "USD")
+        transaction_id = self.svc.add_transaction(
+            EXPENSE, "10", "01.03.2026", self.food, self.cash)
+
+        with self.assertRaises(ValidationError):
+            self.svc.update_transaction(
+                transaction_id, EXPENSE, "10", "01.03.2026", self.food, usd)
+
+    def test_month_summary_keeps_each_currency_separate(self):
+        usd = self.svc.add_account("Долари", "cash", "0", "USD")
+        self.svc.add_transaction(INCOME, "1000", "01.03.2026", self.salary, self.card)
+        self.svc.add_transaction(EXPENSE, "25", "02.03.2026", self.food, usd)
+
+        summary = self.svc.month_summary("2026-03")
+        self.assertEqual(summary.income_by_currency, {"UAH": 100000})
+        self.assertEqual(summary.expense_by_currency, {"USD": 2500})
+        self.assertEqual(summary.balance_by_currency, {"UAH": 100000, "USD": -2500})
+
 
 class CategoryTests(ServiceTestCase):
     def test_add_duplicate(self):
@@ -193,8 +224,8 @@ class CategoryTests(ServiceTestCase):
 class BudgetTests(ServiceTestCase):
     def test_budget_status_and_alerts(self):
         transport = self.svc.categories.find_by_name("Транспорт", EXPENSE).id
-        self.svc.set_budget(self.food, "2026-03", "1000")
-        self.svc.set_budget(transport, "2026-03", "500")
+        self.svc.set_budget(self.food, "2026-03", "1000", "UAH")
+        self.svc.set_budget(transport, "2026-03", "500", "UAH")
         self.svc.add_transaction(EXPENSE, "1200", "05.03.2026", self.food, self.cash)
         self.svc.add_transaction(EXPENSE, "420", "06.03.2026", transport, self.cash)
         status = {s.category_name: s for s in self.svc.budget_status("2026-03",
@@ -207,7 +238,7 @@ class BudgetTests(ServiceTestCase):
         self.assertEqual(len(alerts), 2)
 
     def test_forecast_based_warning(self):
-        self.svc.set_budget(self.food, "2026-03", "3000")
+        self.svc.set_budget(self.food, "2026-03", "3000", "UAH")
         self.svc.add_transaction(EXPENSE, "1000", "05.03.2026", self.food, self.cash)
         # на 10 березня витрачено 33% ліміту, але прогноз 3100 грн > 3000 грн
         s = self.svc.budget_status("2026-03", date(2026, 3, 10))[0]
@@ -215,8 +246,8 @@ class BudgetTests(ServiceTestCase):
         self.assertEqual(s.state(), "warning")
 
     def test_upsert_and_copy(self):
-        self.svc.set_budget(self.food, "2026-03", "1000")
-        self.svc.set_budget(self.food, "2026-03", "1500")
+        self.svc.set_budget(self.food, "2026-03", "1000", "UAH")
+        self.svc.set_budget(self.food, "2026-03", "1500", "UAH")
         self.assertEqual(len(self.svc.budget_status("2026-03")), 1)
         self.assertEqual(self.svc.budget_status("2026-03")[0].limit_amount, 150000)
         self.assertEqual(self.svc.copy_budgets("2026-03", "2026-04"), 1)
@@ -224,7 +255,30 @@ class BudgetTests(ServiceTestCase):
 
     def test_budget_only_for_expense(self):
         with self.assertRaises(ValidationError):
-            self.svc.set_budget(self.salary, "2026-03", "1000")
+            self.svc.set_budget(self.salary, "2026-03", "1000", "UAH")
+
+    def test_category_month_budgets_are_independent_by_currency(self):
+        usd = self.svc.add_account("Долари", "cash", "0", "USD")
+        self.svc.set_budget(self.food, "2026-03", "1000", "UAH")
+        self.svc.set_budget(self.food, "2026-03", "100", "USD")
+        self.svc.add_transaction(EXPENSE, "200", "05.03.2026", self.food, self.cash)
+        self.svc.add_transaction(EXPENSE, "25", "06.03.2026", self.food, usd)
+
+        statuses = {status.currency: status for status in self.svc.budget_status(
+            "2026-03", date(2026, 4, 1))}
+        self.assertEqual(statuses["UAH"].spent, 20000)
+        self.assertEqual(statuses["USD"].spent, 2500)
+        self.assertEqual(statuses["USD"].limit_amount, 10000)
+
+    def test_editing_budget_currency_updates_the_existing_budget(self):
+        budget_id = self.svc.set_budget(self.food, "2026-03", "1000", "UAH")
+
+        self.svc.update_budget(budget_id, self.food, "2026-03", "50", "USD")
+
+        statuses = self.svc.budget_status("2026-03")
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].budget_id, statuses[0].currency,
+                          statuses[0].limit_amount), (budget_id, "USD", 5000))
 
 
 if __name__ == "__main__":

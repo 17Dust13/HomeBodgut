@@ -1,6 +1,12 @@
+import tempfile
 import unittest
+from decimal import Decimal
+from pathlib import Path
 
-from budget.ui.calculator import CalculatorModel
+from budget.ui.calculator import (
+    CalculatorModel, convert_currency, default_calculator_settings,
+    load_calculator_settings, save_calculator_settings,
+)
 
 
 class CalculatorModelTests(unittest.TestCase):
@@ -51,6 +57,57 @@ class CalculatorModelTests(unittest.TestCase):
         self.calculator.equals()
 
         self.assertEqual(self.calculator.display, "200.1")
+
+    def test_completed_operation_can_be_recalled_and_reused(self):
+        self.enter("12")
+        self.calculator.set_operator("+")
+        self.enter("3")
+        self.calculator.equals()
+
+        self.assertEqual(self.calculator.last_expression, "12 + 3")
+        self.calculator.set_value(Decimal("15"))
+        self.assertEqual(self.calculator.display, "15")
+        self.assertIsNone(self.calculator.last_expression)
+
+
+class CalculatorCurrencyTests(unittest.TestCase):
+    def test_converts_between_currencies_using_user_rates(self):
+        currencies = [
+            {"code": "UAH", "name": "Hryvnia", "rate": "1"},
+            {"code": "USD", "name": "Dollar", "rate": "40,5"},
+            {"code": "EUR", "name": "Euro", "rate": "44"},
+        ]
+
+        self.assertEqual(
+            convert_currency(Decimal("10"), "USD", "EUR", currencies),
+            Decimal("9.20"),
+        )
+
+    def test_requires_rates_for_conversion(self):
+        with self.assertRaisesRegex(ValueError, "задайте курси"):
+            convert_currency(
+                Decimal("10"), "USD", "EUR",
+                [{"code": "USD", "name": "Dollar", "rate": ""}],
+            )
+
+    def test_settings_preserve_custom_currencies_and_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "calculator.json"
+            settings = default_calculator_settings()
+            settings["currencies"].append({
+                "code": "CAD", "name": "Canadian dollar", "rate": "30.5",
+            })
+            settings["currency"] = "CAD"
+            settings["history"] = [{
+                "expression": "2 + 3 = 5 CAD",
+                "result": "5",
+                "currency": "CAD",
+                "timestamp": "2026-12-02T10:00:00",
+            }]
+
+            save_calculator_settings(path, settings)
+
+            self.assertEqual(load_calculator_settings(path), settings)
 
 
 if __name__ == "__main__":

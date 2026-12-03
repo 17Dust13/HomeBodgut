@@ -7,8 +7,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Union
 
-SCHEMA_VERSION = 5
-SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4, SCHEMA_VERSION)
+SCHEMA_VERSION = 6
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, SCHEMA_VERSION)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     kind             TEXT    NOT NULL DEFAULT 'cash'
                      CHECK (kind IN ('cash', 'card', 'savings')),
     initial_balance  INTEGER NOT NULL DEFAULT 0,
+    currency         TEXT    NOT NULL DEFAULT 'UAH'
+                     CHECK (currency IN ('UAH', 'USD', 'EUR')),
     created_at       TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -49,7 +51,9 @@ CREATE TABLE IF NOT EXISTS budgets (
     category_id   INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
     month         TEXT    NOT NULL,
     limit_amount  INTEGER NOT NULL CHECK (limit_amount > 0),
-    UNIQUE (category_id, month)
+    currency      TEXT    NOT NULL DEFAULT 'UAH'
+                  CHECK (currency IN ('UAH', 'USD', 'EUR')),
+    UNIQUE (category_id, month, currency)
 );
 
 CREATE TABLE IF NOT EXISTS user_tabs (
@@ -127,6 +131,33 @@ class Database:
                     "ALTER TABLE user_tabs ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0 "
                     "CHECK (is_archived IN (0, 1))"
                 )
+            account_columns = {row["name"] for row in cur.execute("PRAGMA table_info(accounts)")}
+            if "currency" not in account_columns:
+                cur.execute(
+                    "ALTER TABLE accounts ADD COLUMN currency TEXT NOT NULL DEFAULT 'UAH' "
+                    "CHECK (currency IN ('UAH', 'USD', 'EUR'))"
+                )
+            budget_columns = {row["name"] for row in cur.execute("PRAGMA table_info(budgets)")}
+            if "currency" not in budget_columns:
+                cur.execute(
+                    """
+                    CREATE TABLE budgets_v6 (
+                        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                        category_id   INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+                        month         TEXT    NOT NULL,
+                        limit_amount  INTEGER NOT NULL CHECK (limit_amount > 0),
+                        currency      TEXT    NOT NULL DEFAULT 'UAH'
+                                      CHECK (currency IN ('UAH', 'USD', 'EUR')),
+                        UNIQUE (category_id, month, currency)
+                    )
+                    """
+                )
+                cur.execute(
+                    "INSERT INTO budgets_v6(id, category_id, month, limit_amount, currency) "
+                    "SELECT id, category_id, month, limit_amount, 'UAH' FROM budgets"
+                )
+                cur.execute("DROP TABLE budgets")
+                cur.execute("ALTER TABLE budgets_v6 RENAME TO budgets")
             version = cur.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
                 if seed:

@@ -23,6 +23,7 @@ class Account:
     kind: str = "cash"
     initial_balance: int = 0
     id: Optional[int] = None
+    currency: str = "UAH"
 
 
 @dataclass
@@ -50,6 +51,7 @@ class Transaction:
     # Поля, що заповнюються під час вибірки з об'єднанням таблиць
     category_name: str = field(default="", compare=False)
     account_name: str = field(default="", compare=False)
+    currency: str = field(default="UAH", compare=False)
 
     @property
     def signed_amount(self) -> int:
@@ -65,6 +67,7 @@ class Budget:
     month: str  # формат РРРР-ММ
     limit_amount: int
     id: Optional[int] = None
+    currency: str = "UAH"
 
 
 @dataclass
@@ -99,6 +102,7 @@ class BudgetStatus:
     limit_amount: int
     spent: int
     forecast: int
+    currency: str = "UAH"
 
     @property
     def percent(self) -> float:
@@ -126,6 +130,8 @@ class MonthSummary:
     month: str
     income: int
     expense: int
+    income_by_currency: dict[str, int] = field(default_factory=dict)
+    expense_by_currency: dict[str, int] = field(default_factory=dict)
 
     @property
     def balance(self) -> int:
@@ -137,3 +143,17 @@ class MonthSummary:
         if self.income <= 0:
             return 0.0
         return round(self.balance * 100 / self.income, 1)
+
+    @property
+    def balance_by_currency(self) -> dict[str, int]:
+        currencies = self.income_by_currency.keys() | self.expense_by_currency.keys()
+        return {currency: self.income_by_currency.get(currency, 0)
+                - self.expense_by_currency.get(currency, 0) for currency in currencies}
+
+    @property
+    def savings_rates(self) -> dict[str, float]:
+        return {
+            currency: round(
+                (income - self.expense_by_currency.get(currency, 0)) * 100 / income, 1)
+            for currency, income in self.income_by_currency.items() if income > 0
+        }

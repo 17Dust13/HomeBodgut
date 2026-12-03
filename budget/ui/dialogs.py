@@ -7,7 +7,7 @@ from datetime import date
 from tkinter import colorchooser, ttk
 from typing import Callable, Optional
 
-from ..config import ACCOUNT_KINDS
+from ..config import ACCOUNT_KINDS, CURRENCY_CODES
 from ..models import EXPENSE, INCOME, Transaction
 from ..repositories import RepositoryError
 from ..services import BudgetService
@@ -96,7 +96,11 @@ class TransactionDialog(BaseDialog):
                         command=self._reload_categories).pack(side="left", padx=(12, 0))
         self.add_field("Тип операції:", type_frame)
 
-        self.amount = self.add_field("Сума, грн:", ttk.Entry(self.body, width=32))
+        self.amount_label = ttk.Label(self.body, text="Сума (UAH):")
+        self.amount_label.grid(row=self._row, column=0, sticky="w", pady=4, padx=(0, 10))
+        self.amount = ttk.Entry(self.body, width=32)
+        self.amount.grid(row=self._row, column=1, sticky="ew", pady=4)
+        self._row += 1
         self.date = self.add_field("Дата (ДД.ММ.РРРР):", ttk.Entry(self.body, width=32))
         self.category = self.add_field("Категорія:", ttk.Combobox(self.body, state="readonly",
                                                                    width=30))
@@ -105,7 +109,8 @@ class TransactionDialog(BaseDialog):
         self.note = self.add_field("Коментар:", ttk.Entry(self.body, width=32))
 
         self.accounts = self.service.accounts.list()
-        self.account["values"] = [a.name for a in self.accounts]
+        self.account["values"] = [f"{a.name} ({a.currency})" for a in self.accounts]
+        self.account.bind("<<ComboboxSelected>>", self._update_amount_currency)
         self._reload_categories()
 
         if t:
@@ -118,6 +123,7 @@ class TransactionDialog(BaseDialog):
             self.date.insert(0, date.today().strftime("%d.%m.%Y"))
             if self.accounts:
                 self.account.current(0)
+        self._update_amount_currency()
         self.amount.focus_set()
 
     @staticmethod
@@ -133,6 +139,11 @@ class TransactionDialog(BaseDialog):
         self.category.set("")
         if self.categories:
             self.category.current(0)
+
+    def _update_amount_currency(self, _event=None) -> None:
+        index = self.account.current()
+        currency = self.accounts[index].currency if index >= 0 else "UAH"
+        self.amount_label.configure(text=f"Сума ({currency}):")
 
     def save(self):
         ci, ai = self.category.current(), self.account.current()
@@ -164,23 +175,39 @@ class AccountDialog(BaseDialog):
         self.kinds = list(ACCOUNT_KINDS.items())
         self.kind = self.add_field("Тип:", ttk.Combobox(
             self.body, state="readonly", values=[v for _, v in self.kinds], width=28))
-        self.balance = self.add_field("Початковий залишок, грн:", ttk.Entry(self.body, width=30))
+        self.currency = self.add_field("Валюта:", ttk.Combobox(
+            self.body, state="readonly", values=CURRENCY_CODES, width=28))
+        self.balance_label = ttk.Label(self.body, text="Початковий залишок (UAH):")
+        self.balance_label.grid(row=self._row, column=0, sticky="w", pady=4, padx=(0, 10))
+        self.balance = ttk.Entry(self.body, width=30)
+        self.balance.grid(row=self._row, column=1, sticky="ew", pady=4)
+        self._row += 1
+        self.currency.bind("<<ComboboxSelected>>", self._update_balance_currency)
         if self.account:
             self.name.insert(0, self.account.name)
             self.kind.current([k for k, _ in self.kinds].index(self.account.kind))
+            self.currency.current(CURRENCY_CODES.index(self.account.currency))
             self.balance.insert(0, f"{self.account.initial_balance / 100:.2f}".replace(".", ","))
         else:
             self.kind.current(0)
+            self.currency.current(0)
             self.balance.insert(0, "0")
+        self._update_balance_currency()
         self.name.focus_set()
+
+    def _update_balance_currency(self, _event=None) -> None:
+        index = self.currency.current()
+        currency = CURRENCY_CODES[index] if index >= 0 else "UAH"
+        self.balance_label.configure(text=f"Початковий залишок ({currency}):")
 
     def save(self):
         kind = self.kinds[self.kind.current()][0]
+        currency = CURRENCY_CODES[self.currency.current()]
         if self.account:
             self.service.update_account(self.account.id, self.name.get(), kind,
-                                        self.balance.get())
+                                        self.balance.get(), currency)
             return self.account.id
-        return self.service.add_account(self.name.get(), kind, self.balance.get())
+        return self.service.add_account(self.name.get(), kind, self.balance.get(), currency)
 
 
 class AccountBalanceDialog(BaseDialog):
@@ -195,7 +222,8 @@ class AccountBalanceDialog(BaseDialog):
                   wraplength=340).grid(row=self._row, column=0, columnspan=2, sticky="w",
                                        pady=(0, 8))
         self._row += 1
-        self.balance = self.add_field("Новий залишок, грн:", ttk.Entry(self.body, width=30))
+        self.balance = self.add_field(
+            f"Новий залишок ({self.account.currency}):", ttk.Entry(self.body, width=30))
         self.balance.insert(0, f"{self.current_balance / 100:.2f}".replace(".", ","))
         self.balance.focus_set()
 
@@ -274,11 +302,14 @@ class CategoryDialog(BaseDialog):
 
 class BudgetDialog(BaseDialog):
     def __init__(self, master, service: BudgetService, month: str,
-                 category_id: Optional[int] = None, limit: Optional[int] = None) -> None:
+                 category_id: Optional[int] = None, limit: Optional[int] = None,
+                 currency: str = "UAH", budget_id: Optional[int] = None) -> None:
         self.service = service
         self.month = month
         self.category_id = category_id
         self.limit = limit
+        self.currency_code = currency
+        self.budget_id = budget_id
         super().__init__(master, "Ліміт витрат")
 
     def build(self) -> None:
@@ -287,7 +318,15 @@ class BudgetDialog(BaseDialog):
         self.categories = self.service.categories.list(EXPENSE)
         self.category = self.add_field("Категорія:", ttk.Combobox(
             self.body, state="readonly", values=[c.name for c in self.categories], width=28))
-        self.limit_entry = self.add_field("Ліміт, грн:", ttk.Entry(self.body, width=30))
+        self.currency = self.add_field("Валюта:", ttk.Combobox(
+            self.body, state="readonly", values=CURRENCY_CODES, width=28))
+        self.limit_label = ttk.Label(self.body, text=f"Ліміт ({self.currency_code}):")
+        self.limit_label.grid(row=self._row, column=0, sticky="w", pady=4, padx=(0, 10))
+        self.limit_entry = ttk.Entry(self.body, width=30)
+        self.limit_entry.grid(row=self._row, column=1, sticky="ew", pady=4)
+        self._row += 1
+        self.currency.bind("<<ComboboxSelected>>", self._update_limit_currency)
+        self.currency.current(CURRENCY_CODES.index(self.currency_code))
         if self.category_id:
             for i, c in enumerate(self.categories):
                 if c.id == self.category_id:
@@ -298,12 +337,22 @@ class BudgetDialog(BaseDialog):
             self.limit_entry.insert(0, f"{self.limit / 100:.2f}".replace(".", ","))
         self.limit_entry.focus_set()
 
+    def _update_limit_currency(self, _event=None) -> None:
+        index = self.currency.current()
+        self.currency_code = CURRENCY_CODES[index] if index >= 0 else "UAH"
+        self.limit_label.configure(text=f"Ліміт ({self.currency_code}):")
+
     def save(self):
         index = self.category.current()
         if index < 0:
             raise ValidationError("Оберіть категорію.")
+        if self.budget_id is not None:
+            self.service.update_budget(
+                self.budget_id, self.categories[index].id, self.month_entry.get(),
+                self.limit_entry.get(), self.currency_code)
+            return self.budget_id
         return self.service.set_budget(self.categories[index].id, self.month_entry.get(),
-                                       self.limit_entry.get())
+                                       self.limit_entry.get(), self.currency_code)
 
 
 def ask(dialog_factory: Callable[[], BaseDialog]):

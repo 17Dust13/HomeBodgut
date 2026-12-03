@@ -8,11 +8,13 @@ from datetime import date
 from pathlib import Path
 from typing import Union
 
+from .config import CURRENCY_CODES
 from .models import EXPENSE, INCOME, TRANSACTION_TYPES, Category, Transaction
 from .services import BudgetService
 from .validators import ValidationError, parse_amount, parse_date, validate_note
 
-CSV_HEADER = ["Дата", "Тип", "Категорія", "Рахунок", "Сума", "Коментар"]
+CSV_HEADER = ["Дата", "Тип", "Категорія", "Рахунок", "Сума", "Коментар", "Валюта"]
+LEGACY_CSV_HEADER = CSV_HEADER[:-1]
 _TYPE_BY_TITLE = {title.lower(): key for key, title in TRANSACTION_TYPES.items()}
 
 
@@ -36,17 +38,21 @@ class ReportService:
         self.service = service
 
     def category_breakdown(self, date_from: date, date_to: date,
-                           type_: str = EXPENSE) -> list[CategoryShare]:
+                           type_: str = EXPENSE, currency: str = "UAH") -> list[CategoryShare]:
         """Структура доходів або витрат за категоріями (з відсотками)."""
-        rows = self.service.transactions.sum_by_category(date_from, date_to, type_)
+        if currency not in CURRENCY_CODES:
+            raise ValidationError("Виберіть UAH, USD або EUR.")
+        rows = self.service.transactions.sum_by_category(date_from, date_to, type_, currency)
         grand_total = sum(r["total"] for r in rows) or 1
         return [CategoryShare(r["name"], r["color"], r["total"], r["cnt"],
                               round(r["total"] * 100 / grand_total, 1)) for r in rows]
 
-    def monthly_dynamics(self, year: int) -> list[tuple[str, int, int]]:
+    def monthly_dynamics(self, year: int, currency: str = "UAH") -> list[tuple[str, int, int]]:
         """Доходи та витрати по кожному з 12 місяців року (порожні місяці — нулі)."""
+        if currency not in CURRENCY_CODES:
+            raise ValidationError("Виберіть UAH, USD або EUR.")
         data = {r["month"]: (r["income"], r["expense"])
-                for r in self.service.transactions.monthly_totals(year)}
+                for r in self.service.transactions.monthly_totals(year, currency)}
         result = []
         for m in range(1, 13):
             key = f"{year:04d}-{m:02d}"
@@ -54,8 +60,8 @@ class ReportService:
             result.append((key, income, expense))
         return result
 
-    def average_monthly_expense(self, year: int) -> int:
-        months = [e for _, _, e in self.monthly_dynamics(year) if e > 0]
+    def average_monthly_expense(self, year: int, currency: str = "UAH") -> int:
+        months = [e for _, _, e in self.monthly_dynamics(year, currency) if e > 0]
         return round(sum(months) / len(months)) if months else 0
 
     # ------------------------------------------------------------------ CSV
@@ -73,6 +79,7 @@ class ReportService:
                     t.account_name,
                     f"{t.amount / 100:.2f}".replace(".", ","),
                     t.note,
+                    t.currency,
                 ])
         return len(transactions)
 
@@ -95,7 +102,8 @@ class ReportService:
             delimiter = ";" if sample.count(";") >= sample.count(",") else ","
             reader = csv.reader(f, delimiter=delimiter)
             header = next(reader, None)
-            if not header or [h.strip() for h in header[:5]] != CSV_HEADER[:5]:
+            normalized_header = [h.strip() for h in header] if header else []
+            if normalized_header not in (CSV_HEADER, LEGACY_CSV_HEADER):
                 raise ValidationError("Файл не відповідає формату: очікується заголовок "
                                       + "; ".join(CSV_HEADER))
             for line_no, row in enumerate(reader, start=2):
@@ -114,6 +122,10 @@ class ReportService:
                     account = accounts.get(row[3].strip().casefold())
                     if account is None:
                         raise ValidationError(f"рахунок «{row[3]}» не знайдено")
+                    if len(row) > 6 and row[6].strip().upper() != account.currency:
+                        raise ValidationError(
+                            f"валюта файлу {row[6]} не збігається з валютою рахунку "
+                            f"({account.currency})")
                     name = row[2].strip()
                     from .validators import validate_name
                     name = validate_name(name, "Назва категорії")
@@ -144,4 +156,5 @@ class ReportService:
         return ImportResult(len(valid), errors)
 
 
-__all__ = ["ReportService", "CategoryShare", "ImportResult", "CSV_HEADER", "INCOME", "EXPENSE"]
+__all__ = ["ReportService", "CategoryShare", "ImportResult", "CSV_HEADER",
+           "LEGACY_CSV_HEADER", "INCOME", "EXPENSE"]

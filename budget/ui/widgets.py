@@ -10,6 +10,8 @@ from datetime import date
 from tkinter import ttk
 from typing import Callable
 
+from PIL import Image, ImageDraw, ImageTk
+
 try:  # matplotlib — необов'язкова залежність: без неї застосунок працює без діаграм
     import matplotlib
 
@@ -30,25 +32,28 @@ MONTHS_SHORT = ["Січ", "Лют", "Бер", "Кві", "Тра", "Чер", "Л�
 
 THEMES = {
     "light": {
-        "bg": "#F5F7FA", "panel": "#FFFFFF", "primary": "#1F6FEB",
-        "income": "#2E7D32", "expense": "#C62828", "warning": "#B26A00",
-        "muted": "#5F6B7A", "border": "#D8DEE6", "text": "#1B1F24",
-        "input": "#FFFFFF", "warning_bg": "#FFF4D6", "exceeded_bg": "#FDE2E1",
-        "button_active": "#1757B8", "glow": "#8DB8FF", "glow_active": "#4D91FF",
+        "bg": "#F3F6F7", "panel": "#FFFFFF", "hero_bg": "#E7F1EF",
+        "primary": "#356F73", "income": "#327A66", "income_active": "#286552",
+        "expense": "#B9605D", "expense_active": "#994D4A", "warning": "#9B722F",
+        "muted": "#68777D", "border": "#DFE7E7", "text": "#243237",
+        "input": "#FBFCFC", "warning_bg": "#F8F1E2", "exceeded_bg": "#F8EAE8",
+        "button_active": "#2B5B5F",
     },
     "dark": {
-        "bg": "#181A20", "panel": "#242831", "primary": "#5B8DEF",
-        "income": "#66BB6A", "expense": "#EF6A6A", "warning": "#FFB74D",
-        "muted": "#AAB2BF", "border": "#3A3F4A", "text": "#F2F4F7",
-        "input": "#20242C", "warning_bg": "#4A4024", "exceeded_bg": "#4A2929",
-        "button_active": "#4776C7", "glow": "#62DDF5", "glow_active": "#A0F0FF",
+        "bg": "#20272A", "panel": "#293235", "hero_bg": "#303F40",
+        "primary": "#78AAA3", "income": "#77B49A", "income_active": "#61977F",
+        "expense": "#D5867D", "expense_active": "#BB7069", "warning": "#D5B276",
+        "muted": "#A4B2B4", "border": "#3B484A", "text": "#EDF3F2",
+        "input": "#252E31", "warning_bg": "#443D2E", "exceeded_bg": "#493434",
+        "button_active": "#628F8A",
     },
     "pink": {
-        "bg": "#FFF2F7", "panel": "#FFF9FC", "primary": "#D95FA2",
-        "income": "#2E7D32", "expense": "#C62828", "warning": "#B26A00",
-        "muted": "#805A70", "border": "#ECC7DA", "text": "#3D2934",
-        "input": "#FFFFFF", "warning_bg": "#FFF0C9", "exceeded_bg": "#FDE2EC",
-        "button_active": "#BA3F82", "glow": "#F58BC2", "glow_active": "#FF5AAE",
+        "bg": "#FAF4F5", "panel": "#FFFFFF", "hero_bg": "#F4E8EC",
+        "primary": "#A45F78", "income": "#4B806D", "income_active": "#3B6958",
+        "expense": "#B96468", "expense_active": "#9A4F55", "warning": "#967143",
+        "muted": "#806D73", "border": "#E9DDE0", "text": "#392F33",
+        "input": "#FFFCFC", "warning_bg": "#F5EFE1", "exceeded_bg": "#F5E5E5",
+        "button_active": "#865066",
     },
 }
 
@@ -111,6 +116,35 @@ def save_appearance(theme_path, appearance: dict) -> None:
     temporary.replace(theme_path)
 
 
+def _configure_spaced_notebook_tabs(root: tk.Tk, style: ttk.Style) -> None:
+    images = getattr(root, "_homebudget_notebook_tab_images", None)
+    if images is None:
+        normal = ImageTk.PhotoImage(_notebook_tab_image(COLORS["panel"]), master=root)
+        selected = ImageTk.PhotoImage(_notebook_tab_image(COLORS["primary"]), master=root)
+        style.element_create(
+            "HomeBudget.SpacedNotebookTab", "image", normal, ("selected", selected),
+            border=(18, 12, 18, 12), sticky="nswe")
+        images = (normal, selected)
+        setattr(root, "_homebudget_notebook_tab_images", images)
+    else:
+        normal, selected = images
+        normal.paste(_notebook_tab_image(COLORS["panel"]))
+        selected.paste(_notebook_tab_image(COLORS["primary"]))
+    style.layout("TNotebook.Tab", [
+        ("HomeBudget.SpacedNotebookTab", {"sticky": "nswe", "children": [
+            ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
+                ("Notebook.label", {"side": "top", "sticky": ""}),
+            ]}),
+        ]}),
+    ])
+
+
+def _notebook_tab_image(color: str) -> Image.Image:
+    image = Image.new("RGBA", (48, 40), (0, 0, 0, 0))
+    ImageDraw.Draw(image).rounded_rectangle((6, 0, 41, 39), radius=12, fill=color)
+    return image
+
+
 def setup_styles(root: tk.Tk, theme: str = "light", appearance: dict | None = None) -> None:
     """Налаштовує єдиний візуальний стиль застосунку."""
     global FONT_SIZE
@@ -138,40 +172,55 @@ def setup_styles(root: tk.Tk, theme: str = "light", appearance: dict | None = No
     style.configure("TFrame", background=COLORS["bg"])
     style.configure("TLabelframe", background=COLORS["bg"], foreground=COLORS["text"])
     style.configure("TLabelframe.Label", background=COLORS["bg"], foreground=COLORS["text"])
-    style.configure("Card.TFrame", background=COLORS["panel"], relief="solid", borderwidth=1)
+    style.configure("Card.TFrame", background=COLORS["panel"], relief="flat", borderwidth=0)
+    style.configure("FeaturedCard.TFrame", background=COLORS["hero_bg"],
+                    relief="flat", borderwidth=0)
     style.configure("TLabel", background=COLORS["bg"])
     style.configure("Card.TLabel", background=COLORS["panel"], foreground=COLORS["muted"])
+    style.configure("FeaturedCard.TLabel", background=COLORS["hero_bg"],
+                    foreground=COLORS["muted"])
     style.configure("CardValue.TLabel", background=COLORS["panel"],
-                    foreground=COLORS["text"], font=(FONT_FAMILY, FONT_SIZE + 5, "bold"))
+                    foreground=COLORS["text"], font=(FONT_FAMILY, FONT_SIZE + 7, "bold"))
+    style.configure("FeaturedCardValue.TLabel", background=COLORS["hero_bg"],
+                    foreground=COLORS["text"], font=(FONT_FAMILY, FONT_SIZE + 8, "bold"))
     style.configure("Header.TLabel", font=(FONT_FAMILY, FONT_SIZE + 5, "bold"),
                     background=COLORS.get("header_bg", COLORS["primary"]), foreground="white")
     style.configure("HeaderSub.TLabel", font=(FONT_FAMILY, FONT_SIZE),
                     background=COLORS.get("header_bg", COLORS["primary"]), foreground="white")
     style.configure("Header.TFrame", background=COLORS.get("header_bg", COLORS["primary"]))
+    style.configure("HeaderSectionTitle.TLabel",
+                    font=(FONT_FAMILY, max(8, FONT_SIZE - 2), "bold"),
+                    background=COLORS.get("header_bg", COLORS["primary"]),
+                    foreground="#DCEBEE")
+    style.configure("HeaderValue.TLabel", font=(FONT_FAMILY, FONT_SIZE, "bold"),
+                    background=COLORS.get("header_bg", COLORS["primary"]),
+                    foreground="white")
+    style.configure("HeaderSeparator.TSeparator",
+                    background="#8AB0B2")
     style.configure("Title.TLabel", font=(FONT_FAMILY, FONT_SIZE + 2, "bold"))
+    style.configure("Section.TLabel", background=COLORS["panel"], foreground=COLORS["text"],
+                    font=(FONT_FAMILY, FONT_SIZE + 1, "bold"))
     style.configure("Error.TLabel", foreground=COLORS["expense"])
     style.configure("Status.TLabel", foreground=COLORS["muted"], padding=(8, 3))
-    style.configure("TNotebook", background=COLORS["bg"], borderwidth=0)
-    style.configure("TNotebook.Tab", padding=(16, 8), background=COLORS["panel"],
+    style.configure("TNotebook", background=COLORS["bg"], borderwidth=0,
+                    tabmargins=(2, 6, 2, 0))
+    style.configure("TNotebook.Tab", padding=(18, 10), background=COLORS["panel"],
                     foreground=COLORS["text"], font=(FONT_FAMILY, FONT_SIZE, "bold"))
+    _configure_spaced_notebook_tabs(root, style)
     style.map("TNotebook.Tab",
               background=[("selected", COLORS["primary"])],
               foreground=[("selected", "white")])
-    style.layout("TNotebook.Tab", [
-        ("Notebook.tab", {"sticky": "nswe", "children": [
-            ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
-                ("Notebook.label", {"side": "top", "sticky": ""}),
-            ]}),
-        ]}),
-    ])
-    style.configure("Treeview", rowheight=28, fieldbackground=COLORS["input"],
+    style.configure("Treeview", rowheight=32, fieldbackground=COLORS["input"],
                     background=COLORS["input"], foreground=COLORS["text"], font=base_font)
     style.configure("Treeview.Heading", background=COLORS["panel"],
-                    foreground=COLORS["text"], font=(FONT_FAMILY, FONT_SIZE, "bold"))
+                    foreground=COLORS["muted"], font=(FONT_FAMILY, FONT_SIZE, "bold"),
+                    padding=(9, 7))
     style.map("Treeview", background=[("selected", COLORS["primary"])],
               foreground=[("selected", "white")])
     style.configure("TEntry", fieldbackground=COLORS["input"], foreground=COLORS["text"])
     style.configure("CalculatorDisplay.TEntry", font=(FONT_FAMILY, FONT_SIZE + 8, "bold"))
+    style.configure("CalculatorImage.TLabel", background=COLORS["panel"],
+                    foreground=COLORS["muted"])
     style.configure("TCombobox", fieldbackground=COLORS["input"], foreground=COLORS["text"])
     style.map("TCombobox", fieldbackground=[("readonly", COLORS["input"])])
     style.configure("TCheckbutton", background=COLORS["bg"], foreground=COLORS["text"])
@@ -180,29 +229,32 @@ def setup_styles(root: tk.Tk, theme: str = "light", appearance: dict | None = No
     custom_button_fg = COLORS.get("button_fg")
     button_bg = custom_button_bg or COLORS["panel"]
     button_fg = custom_button_fg or COLORS["text"]
-    style.configure("TButton", background=button_bg, foreground=button_fg)
+    style.configure("TButton", background=button_bg, foreground=button_fg,
+                    padding=(11, 6))
     style.map("TButton", background=[
         ("active", custom_button_bg or COLORS["border"])])
     accent_bg = custom_button_bg or COLORS["primary"]
     style.configure("Accent.TButton", foreground=custom_button_fg or "white",
-                    background=accent_bg)
+                    background=accent_bg, padding=(12, 7))
     style.map("Accent.TButton", background=[
         ("active", custom_button_bg or COLORS["button_active"])])
     income_bg = custom_button_bg or COLORS["income"]
     expense_bg = custom_button_bg or COLORS["expense"]
     semantic_button_fg = custom_button_fg or "white"
-    style.configure("Income.TButton", foreground=semantic_button_fg, background=income_bg)
+    style.configure("Income.TButton", foreground=semantic_button_fg, background=income_bg,
+                    padding=(12, 7))
     style.map("Income.TButton", background=[
-        ("active", custom_button_bg or "#22602A")])
-    style.configure("Expense.TButton", foreground=semantic_button_fg, background=expense_bg)
+        ("active", custom_button_bg or COLORS["income_active"])])
+    style.configure("Expense.TButton", foreground=semantic_button_fg, background=expense_bg,
+                    padding=(12, 7))
     style.map("Expense.TButton", background=[
-        ("active", custom_button_bg or "#9E1F1F")])
+        ("active", custom_button_bg or COLORS["expense_active"])])
     for button_style in ("TButton", "Accent.TButton", "Income.TButton", "Expense.TButton"):
-        style.configure(button_style, bordercolor=COLORS["glow"],
-                        lightcolor=COLORS["glow"], darkcolor=COLORS["glow"],
-                        borderwidth=1, relief="solid")
+        style.configure(button_style, bordercolor=COLORS["border"],
+                        lightcolor=COLORS["panel"], darkcolor=COLORS["border"],
+                        borderwidth=1, relief="flat")
         style.map(button_style, bordercolor=[
-            ("active", COLORS["glow_active"]), ("pressed", COLORS["glow_active"])])
+            ("active", COLORS["primary"]), ("pressed", COLORS["primary"])])
 
     def apply_native(widget) -> None:
         if isinstance(widget, tk.Listbox):
@@ -291,11 +343,16 @@ class StatCard(ttk.Frame):
     """Картка з назвою показника та значенням."""
 
     def __init__(self, master, title: str, **kw) -> None:
-        super().__init__(master, style="Card.TFrame", padding=(14, 10), **kw)
-        ttk.Label(self, text=title, style="Card.TLabel").pack(anchor="w")
-        self.value = ttk.Label(self, text="—", style="CardValue.TLabel")
+        featured = kw.pop("featured", False)
+        super().__init__(
+            master, style="FeaturedCard.TFrame" if featured else "Card.TFrame",
+            padding=(18, 14), **kw)
+        label_style = "FeaturedCard.TLabel" if featured else "Card.TLabel"
+        value_style = "FeaturedCardValue.TLabel" if featured else "CardValue.TLabel"
+        ttk.Label(self, text=title, style=label_style).pack(anchor="w")
+        self.value = ttk.Label(self, text="—", style=value_style)
         self.value.pack(anchor="w", pady=(4, 0))
-        self.hint = ttk.Label(self, text="", style="Card.TLabel")
+        self.hint = ttk.Label(self, text="", style=label_style)
         self.hint.pack(anchor="w")
 
     def set(self, value: str, color: str = None, hint: str = "") -> None:
@@ -309,7 +366,7 @@ class ChartFrame(ttk.Frame):
     """Контейнер для діаграми matplotlib (або повідомлення, якщо бібліотеки немає)."""
 
     def __init__(self, master, width: float = 5, height: float = 3.2, **kw) -> None:
-        super().__init__(master, style="Card.TFrame", padding=4, **kw)
+        super().__init__(master, style="Card.TFrame", padding=10, **kw)
         if HAS_MPL:
             self.figure = Figure(figsize=(width, height), dpi=90, facecolor=COLORS["panel"])
             self.canvas = FigureCanvasTkAgg(self.figure, master=self)
@@ -328,16 +385,21 @@ class ChartFrame(ttk.Frame):
         ax.title.set_color(COLORS["text"])
         if values:
             wedges, _ = ax.pie(values, colors=colors, startangle=90,
-                               wedgeprops={"width": 0.42, "edgecolor": "white"})
+                               wedgeprops={"width": 0.42, "edgecolor": COLORS["panel"],
+                                           "linewidth": 1.5})
             total = sum(values)
             legend = [f"{l} — {v * 100 / total:.0f}%" for l, v in zip(labels, values)]
-            ax.legend(wedges, legend, loc="center left", bbox_to_anchor=(1.0, 0.5),
-                      frameon=False, fontsize=9)
+            legend_artist = ax.legend(
+                wedges, legend, loc="center left", bbox_to_anchor=(1.0, 0.5),
+                frameon=False, fontsize=10)
+            for text in legend_artist.get_texts():
+                text.set_color(COLORS["text"])
         else:
-            ax.text(0.5, 0.5, "Немає даних", ha="center", va="center", color="#888")
+            ax.text(0.5, 0.5, "Немає даних", ha="center", va="center",
+                    color=COLORS["muted"])
             ax.axis("off")
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        self.figure.tight_layout()
+        ax.set_title(title, fontsize=12, fontweight="bold", color=COLORS["text"])
+        self.figure.subplots_adjust(left=0.03, right=0.72, top=0.9, bottom=0.08)
         self.canvas.draw_idle()
 
     def bars(self, labels, incomes, expenses, title: str) -> None:
@@ -360,10 +422,12 @@ class ChartFrame(ttk.Frame):
         ax.set_xticklabels(labels, fontsize=9)
         ax.tick_params(axis="y", labelsize=9)
         ax.spines[["top", "right"]].set_visible(False)
-        ax.grid(axis="y", alpha=0.3)
-        ax.legend(frameon=False, fontsize=9)
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        self.figure.tight_layout()
+        ax.grid(axis="y", alpha=0.45, color=COLORS["border"])
+        legend = ax.legend(frameon=False, fontsize=10)
+        for text in legend.get_texts():
+            text.set_color(COLORS["text"])
+        ax.set_title(title, fontsize=12, fontweight="bold", color=COLORS["text"])
+        self.figure.subplots_adjust(left=0.1, right=0.98, top=0.88, bottom=0.18)
         self.canvas.draw_idle()
 
 

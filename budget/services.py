@@ -18,7 +18,7 @@ from .models import (EXPENSE, INCOME, Account, Budget, BudgetStatus, Category,
 from .repositories import (AccountRepository, BudgetRepository, CategoryRepository,
                            RepositoryError, TransactionRepository)
 from .validators import (ValidationError, format_money, parse_amount, parse_date,
-                         parse_month, validate_color, validate_name, validate_note,
+                         parse_month, validate_color, validate_currency, validate_name, validate_note,
                          validate_type)
 
 
@@ -65,19 +65,29 @@ class BudgetService:
         self.budgets = BudgetRepository(db)
 
     # ------------------------------------------------------------------ рахунки
-    def add_account(self, name: str, kind: str = "cash", initial_balance: str = "0") -> int:
+    def add_account(self, name: str, kind: str = "cash", initial_balance: str = "0",
+                    currency: str = "UAH") -> int:
         name = validate_name(name, "Назва рахунку")
         if kind not in ACCOUNT_KINDS:
             raise ValidationError("Невідомий тип рахунку.")
+        currency = validate_currency(currency)
         balance = parse_amount(initial_balance or "0", allow_zero=True)
-        return self.accounts.add(Account(name, kind, balance))
+        return self.accounts.add(Account(name, kind, balance, currency=currency))
 
-    def update_account(self, account_id: int, name: str, kind: str, initial_balance: str) -> None:
+    def update_account(self, account_id: int, name: str, kind: str, initial_balance: str,
+                       currency: str = "UAH") -> None:
         name = validate_name(name, "Назва рахунку")
         if kind not in ACCOUNT_KINDS:
             raise ValidationError("Невідомий тип рахунку.")
+        currency = validate_currency(currency)
         balance = parse_amount(initial_balance or "0", allow_zero=True, allow_negative=True)
-        self.accounts.update(Account(name, kind, balance, account_id))
+        account = self.accounts.get(account_id)
+        if account is None:
+            raise ValidationError("Рахунок не знайдено.")
+        if currency != account.currency and self.db.query_one(
+                "SELECT 1 FROM transactions WHERE account_id = ? LIMIT 1", (account_id,)):
+            raise ValidationError("Валюту рахунку з історією операцій змінити не можна.")
+        self.accounts.update(Account(name, kind, balance, account_id, currency))
 
     def set_account_balance(self, account_id: int, balance: str) -> None:
         target_balance = parse_amount(balance, allow_zero=True, allow_negative=True)
@@ -99,8 +109,13 @@ class BudgetService:
         balances = self.accounts.balances()
         return [(a, balances.get(a.id, a.initial_balance)) for a in self.accounts.list()]
 
-    def total_balance(self) -> int:
-        return sum(self.accounts.balances().values())
+    def total_balance(self, currency: str = "UAH") -> int:
+        """Поточний залишок у вибраній валюті без конвертації."""
+        currency = validate_currency(currency)
+        return self.accounts.balance_totals().get(currency, 0)
+
+    def total_balances(self, kind: Optional[str] = None) -> dict[str, int]:
+        return self.accounts.balance_totals(kind)
 
     # ---------------------------------------------------------------- категорії
     def add_category(self, name: str, type_: str, color: str = "#4C72B0") -> int:
@@ -152,8 +167,14 @@ class BudgetService:
             raise ValidationError("Тип категорії не відповідає типу операції.")
         if category.is_archived:
             raise ValidationError("Категорію перенесено в архів, оберіть іншу.")
-        if not account_id or self.accounts.get(int(account_id)) is None:
+        account = self.accounts.get(int(account_id)) if account_id else None
+        if account is None:
             raise ValidationError("Оберіть рахунок.")
+        if transaction_id is not None:
+            previous = self.transactions.get(transaction_id)
+            if previous is not None and previous.currency != account.currency:
+                raise ValidationError(
+                    "Не можна переносити операцію на рахунок з іншою валютою.")
         return Transaction(type_, amount_k, op_date, int(category_id), int(account_id),
                            validate_note(note), transaction_id)
 
@@ -199,12 +220,25 @@ class BudgetService:
                                       search.strip())
 
     # ----------------------------------------------------------------- бюджети
-    def set_budget(self, category_id: int, month: str, limit: str) -> int:
+    def set_budget(self, category_id: int, month: str, limit: str,
+                   currency: str = "UAH") -> int:
         month = parse_month(month)
+        currency = validate_currency(currency)
         category = self._require_category(int(category_id))
         if category.type != EXPENSE:
             raise ValidationError("Ліміт можна встановити лише для категорії витрат.")
-        return self.budgets.upsert(Budget(category.id, month, parse_amount(limit)))
+        return self.budgets.upsert(
+            Budget(category.id, month, parse_amount(limit), currency=currency))
+
+    def update_budget(self, budget_id: int, category_id: int, month: str, limit: str,
+                      currency: str = "UAH") -> None:
+        month = parse_month(month)
+        currency = validate_currency(currency)
+        category = self._require_category(int(category_id))
+        if category.type != EXPENSE:
+            raise ValidationError("Ліміт можна встановити лише для категорії витрат.")
+        self.budgets.update(
+            budget_id, Budget(category.id, month, parse_amount(limit), currency=currency))
 
     def delete_budget(self, budget_id: int) -> None:
         self.budgets.delete(budget_id)
@@ -223,6 +257,7 @@ class BudgetService:
                 limit_amount=row["limit_amount"],
                 spent=row["spent"],
                 forecast=forecast_month_total(row["spent"], month, today),
+                currency=row["currency"],
             ))
         return result
 
@@ -233,20 +268,31 @@ class BudgetService:
             state = s.state(BUDGET_WARNING_PERCENT)
             if state == "exceeded":
                 alerts.append(f"«{s.category_name}»: ліміт перевищено на "
-                              f"{format_money(s.spent - s.limit_amount)}")
+                              f"{format_money(s.spent - s.limit_amount, currency=s.currency)}")
             elif state == "warning":
                 alerts.append(f"«{s.category_name}»: {s.percent:.0f}% ліміту, "
-                              f"прогноз {format_money(s.forecast)}")
+                              f"прогноз {format_money(s.forecast, currency=s.currency)}")
         return alerts
 
     # ---------------------------------------------------------------- аналітика
     def month_summary(self, month: str) -> MonthSummary:
         month = parse_month(month)
-        income, expense = self.transactions.totals(*month_bounds(month))
-        return MonthSummary(month, income, expense)
+        totals = self.transactions.totals_by_currency(*month_bounds(month))
+        income_by_currency = {currency: values[0] for currency, values in totals.items()
+                              if values[0]}
+        expense_by_currency = {currency: values[1] for currency, values in totals.items()
+                               if values[1]}
+        return MonthSummary(
+            month, income_by_currency.get("UAH", 0), expense_by_currency.get("UAH", 0),
+            income_by_currency, expense_by_currency)
 
     def expense_forecast(self, month: str, today: Optional[date] = None) -> int:
         return forecast_month_total(self.month_summary(month).expense, month, today)
+
+    def expense_forecasts(self, month: str, today: Optional[date] = None) -> dict[str, int]:
+        summary = self.month_summary(month)
+        return {currency: forecast_month_total(amount, month, today)
+                for currency, amount in summary.expense_by_currency.items()}
 
 
 __all__ = ["BudgetService", "ValidationError", "RepositoryError", "month_bounds",

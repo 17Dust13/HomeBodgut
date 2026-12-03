@@ -131,7 +131,7 @@ class DatabaseTests(unittest.TestCase):
             Database.validate_file(path)
             upgraded = Database(path)
             self.assertIsNone(upgraded.display_name)
-            self.assertEqual(upgraded.query_one("PRAGMA user_version")[0], 5)
+            self.assertEqual(upgraded.query_one("PRAGMA user_version")[0], 6)
             upgraded.close()
 
     def test_startup_migrates_default_database_without_deleting_old_file(self):
@@ -264,8 +264,51 @@ class DatabaseTests(unittest.TestCase):
             tables = {row["name"] for row in current.query(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({"notes", "user_tabs"} <= tables)
-            self.assertEqual(current.query_one("PRAGMA user_version")[0], 5)
+            self.assertEqual(current.query_one("PRAGMA user_version")[0], 6)
             current.close()
+
+    def test_v5_database_preserves_balances_and_migrates_currency_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "v5.db")
+            connection = sqlite3.connect(path)
+            connection.executescript("""
+                CREATE TABLE accounts (
+                    id INTEGER PRIMARY KEY, name TEXT UNIQUE, kind TEXT,
+                    initial_balance INTEGER, created_at TEXT DEFAULT (datetime('now'))
+                );
+                CREATE TABLE categories (
+                    id INTEGER PRIMARY KEY, name TEXT, type TEXT, color TEXT,
+                    is_archived INTEGER DEFAULT 0, UNIQUE(name, type)
+                );
+                CREATE TABLE transactions (
+                    id INTEGER PRIMARY KEY, type TEXT, amount INTEGER, date TEXT,
+                    category_id INTEGER, account_id INTEGER, note TEXT DEFAULT '',
+                    created_at TEXT DEFAULT (datetime('now'))
+                );
+                CREATE TABLE budgets (
+                    id INTEGER PRIMARY KEY, category_id INTEGER, month TEXT,
+                    limit_amount INTEGER, UNIQUE(category_id, month)
+                );
+                INSERT INTO accounts(id, name, kind, initial_balance)
+                    VALUES (1, 'Старий рахунок', 'cash', 25000);
+                INSERT INTO categories(id, name, type, color)
+                    VALUES (1, 'Їжа', 'expense', '#000000');
+                INSERT INTO transactions(type, amount, date, category_id, account_id)
+                    VALUES ('expense', 5000, '2026-03-01', 1, 1);
+                INSERT INTO budgets(id, category_id, month, limit_amount)
+                    VALUES (1, 1, '2026-03', 10000);
+                PRAGMA user_version = 5;
+            """)
+            connection.close()
+
+            migrated = Database(path, seed=False)
+            account = migrated.query_one("SELECT currency FROM accounts WHERE id = 1")
+            budget = migrated.query_one(
+                "SELECT currency, limit_amount FROM budgets WHERE id = 1")
+            self.assertEqual(account["currency"], "UAH")
+            self.assertEqual((budget["currency"], budget["limit_amount"]), ("UAH", 10000))
+            self.assertEqual(migrated.query_one("PRAGMA user_version")[0], 6)
+            migrated.close()
 
     def test_v2_database_adds_tab_archive_flag(self):
         db = Database(":memory:")

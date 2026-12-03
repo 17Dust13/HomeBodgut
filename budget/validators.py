@@ -6,7 +6,7 @@ import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
-from .config import CURRENCY, MAX_AMOUNT, MIN_YEAR
+from .config import CURRENCY, CURRENCY_CODES, CURRENCY_SYMBOLS, MAX_AMOUNT, MIN_YEAR
 from .models import TRANSACTION_TYPES
 
 _AMOUNT_RE = re.compile(r"^\d+(\.\d{1,2})?$")
@@ -115,14 +115,31 @@ def validate_color(value: str) -> str:
     return value
 
 
-def format_money(kopecks: int, with_currency: bool = True) -> str:
+def validate_currency(value: str) -> str:
+    if value not in CURRENCY_CODES:
+        raise ValidationError("Виберіть UAH, USD або EUR.")
+    return value
+
+
+def format_money(kopecks: int, with_currency: bool = True, currency: str = "UAH") -> str:
     """Форматує копійки як «1 234,56 ₴»."""
     sign = "-" if kopecks < 0 else ""
     kopecks = abs(int(kopecks))
     hryvnias, kop = divmod(kopecks, 100)
     whole = f"{hryvnias:,}".replace(",", " ")
     result = f"{sign}{whole},{kop:02d}"
-    return f"{result} {CURRENCY}" if with_currency else result
+    symbol = CURRENCY_SYMBOLS.get(currency, currency)
+    return f"{result} {symbol}" if with_currency else result
+
+
+def format_currency_totals(totals: dict[str, int]) -> str:
+    """Форматує окремі підсумки без додавання сум у різних валютах."""
+    if not totals:
+        return format_money(0)
+    ordered = [currency for currency in CURRENCY_CODES if currency in totals]
+    ordered.extend(sorted(set(totals) - set(ordered)))
+    return " · ".join(format_money(totals[currency], currency=currency)
+                      for currency in ordered)
 
 
 def format_date(value: date) -> str:

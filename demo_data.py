@@ -74,11 +74,11 @@ def fill_demo_data(db: Database, months: int = 10, seed: int = 2026,
                     items.append(Transaction(EXPENSE, rnd.randint(lo, hi) * 100, d, cat[name],
                                              rnd.choice([card, card, cash]),
                                              rnd.choice(NOTES[name])))
-        svc.set_budget(cat["Продукти"], month, "9000")
-        svc.set_budget(cat["Транспорт"], month, "2000")
-        svc.set_budget(cat["Розваги"], month, "1500")
-        svc.set_budget(cat["Одяг і взуття"], month, "2500")
-        svc.set_budget(cat["Комунальні послуги"], month, "3500")
+        svc.set_budget(cat["Продукти"], month, "9000", "UAH")
+        svc.set_budget(cat["Транспорт"], month, "2000", "UAH")
+        svc.set_budget(cat["Розваги"], month, "1500", "UAH")
+        svc.set_budget(cat["Одяг і взуття"], month, "2500", "UAH")
+        svc.set_budget(cat["Комунальні послуги"], month, "3500", "UAH")
         month = shift_month(month, 1)
     return svc.transactions.add_many(items)
 
